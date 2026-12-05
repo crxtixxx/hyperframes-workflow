@@ -17,12 +17,12 @@
 // they are retained and their location is printed.
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { after, test } from 'node:test';
 
 const REPO_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
@@ -87,6 +87,99 @@ function runGit(args, { cwd, env }) {
 }
 
 // ---------------------------------------------------------------------------
+// Asynchronous installer runs (needed for the IPC handshake in the overlap test)
+// ---------------------------------------------------------------------------
+
+// Starts the installer without blocking the event loop. stdio includes an IPC
+// channel so a --import preload can hand shake with this process. The result
+// promise never rejects: spawn errors resolve into the spawnSync shape that
+// diagnostics() and the assert helpers already understand.
+function startInstaller(args, { cwd, env, script = INSTALLER, preload } = {}) {
+  const argv = [...(preload ? ['--import', preload] : []), script, ...args];
+  const child = spawn(process.execPath, argv, { cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.getOutput = () => ({ stdout, stderr });
+  child.done = new Promise((resolve) => {
+    child.once('error', (error) => resolve({ status: null, signal: null, error, stdout, stderr }));
+    // "close" fires after the stdio streams drain, so diagnostics see all output.
+    child.once('close', (code, signal) => resolve({ status: code, signal, error: null, stdout, stderr }));
+  });
+  return child;
+}
+
+// Bounded wait helper: every wait in this suite is a promise with a deadline,
+// never a timing sleep.
+function withTimeout(promise, ms, label) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} exceeded ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// Resolves with the first IPC message whose event matches; rejects with the
+// child's captured output if the child exits or the deadline passes first.
+function waitForMessage(child, event, label) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      detach();
+      reject(new Error(`${label}: timed out waiting for the "${event}" message.`));
+    }, 30_000);
+    const onMessage = (message) => {
+      if (message && message.event === event) {
+        detach();
+        resolve(message);
+      }
+    };
+    const onGone = (code, signal) => {
+      detach();
+      const { stdout, stderr } = child.getOutput();
+      reject(new Error(`${label}: exited (code ${code}, signal ${signal}) before "${event}".\n${stdout}\n${stderr}`));
+    };
+    const detach = () => {
+      clearTimeout(timer);
+      child.off('message', onMessage);
+      child.off('close', onGone);
+      child.off('error', onGone);
+    };
+    child.on('message', onMessage);
+    child.on('close', onGone);
+    child.on('error', onGone);
+  });
+}
+
+// Guarantees no process outlives a failed test: TERM first, KILL as a bound.
+async function stopChild(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGTERM');
+    try {
+      await withTimeout(child.done, 10_000, 'child shutdown');
+    } catch {
+      child.kill('SIGKILL');
+      await child.done;
+    }
+  }
+  await child.done;
+}
+
+async function runInstallerAsync(args, { cwd, env, script = INSTALLER, preload } = {}) {
+  const child = startInstaller(args, { cwd, env, script, preload });
+  try {
+    return await withTimeout(child.done, 60_000, `async installer (${args.join(' ')})`);
+  } catch (error) {
+    await stopChild(child);
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Sandbox and fixture helpers
 // ---------------------------------------------------------------------------
 
@@ -141,6 +234,14 @@ function createSandbox(name) {
   return { root, home, tmp, project, env: isolatedEnv({ home, tmp }) };
 }
 
+// Where bootstrapRoot() resolves inside a sandbox's isolated home.
+function bootstrapDest(box) {
+  return path.join(
+    box.home, 'Desktop', 'Hyperframes Video', 'Global-dir-test',
+    '.opencode', 'skills', 'install-hyperframes-skills',
+  );
+}
+
 function managedBlock(revision) {
   return `${BEGIN}\nFixture managed guide, revision ${revision}.\n${END}`;
 }
@@ -162,6 +263,50 @@ const BOOTSTRAP_SKILL = [
   'Run: node "{{INSTALLER_PATH}}" --mode local --source cache',
   '',
 ].join('\n');
+
+// Loaded with --import into the reader child. Wraps fs/promises copyFile via
+// the default export plus syncBuiltinESMExports (the installer imports the
+// named binding), so the first copy whose source lives inside the live cache
+// skills tree pauses right after the original copy succeeds and reports the
+// pause over IPC, then waits — bounded — for the parent's resume message.
+const COPY_PAUSE_PRELOAD = `
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+
+const liveSkills = process.env.HYPERFRAMES_TEST_LIVE_SKILLS;
+if (!liveSkills) throw new Error('HYPERFRAMES_TEST_LIVE_SKILLS is required');
+if (typeof process.send !== 'function') throw new Error('the pause preload requires an IPC channel');
+
+const originalCopyFile = fs.copyFile;
+let paused = false;
+fs.copyFile = async (...args) => {
+  const result = await originalCopyFile.apply(fs, args);
+  const source = String(args[0]);
+  if (!paused && source.startsWith(liveSkills)) {
+    paused = true;
+    process.send({ event: 'copy-paused', source });
+    await new Promise((resolve, reject) => {
+      let timer;
+      const onMessage = (message) => {
+        if (message && message.event === 'resume') {
+          clearTimeout(timer);
+          // Remove the listener: a lingering 'message' listener refs the IPC
+          // channel and would keep the finished installer process alive.
+          process.off('message', onMessage);
+          resolve();
+        }
+      };
+      timer = setTimeout(() => {
+        process.off('message', onMessage);
+        reject(new Error('timed out waiting for the resume message'));
+      }, 30000);
+      process.on('message', onMessage);
+    });
+  }
+  return result;
+};
+syncBuiltinESMExports();
+`;
 
 // Minimal committed local Git repository: managed guide, bootstrap template,
 // and all seven supported skills with versioned, distinct text.
@@ -287,6 +432,24 @@ function assertReceipts(skillsDest, ids) {
     assert.equal(receipt.version, 1, `receipt for ${id} must use version 1: ${receiptPath}`);
     assert.match(receipt.digest, /^[a-f0-9]{64}$/u, `receipt for ${id} must carry a sha256 digest: ${receiptPath}`);
   }
+}
+
+// The sandbox bootstrap's live cache generation, identified by the two
+// artifacts revision 2 changes plus the revision-specific data file.
+function assertBootstrapCacheGeneration(box, revision, label) {
+  const packRoot = path.join(bootstrapDest(box), '.cache', 'pack');
+  assert.equal(
+    readFileSync(path.join(packRoot, 'AGENTS.md'), 'utf8'), packGuide(revision),
+    `${label}: cached pack guide must be revision ${revision}`,
+  );
+  assert.equal(
+    readFileSync(path.join(packRoot, 'skills', 'media-use', 'SKILL.md'), 'utf8'), skillMarkdown('media-use', revision),
+    `${label}: cached media-use must be revision ${revision}`,
+  );
+  assert.equal(
+    existsSync(path.join(packRoot, 'skills', 'media-use', 'data', 'upgrade-note.md')), revision === 2,
+    `${label}: revision-2 data must ${revision === 2 ? '' : 'not '}exist at revision ${revision}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -520,10 +683,7 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   });
   assertInstallerSuccess(bootstrap, 'bootstrap');
 
-  const dest = path.join(
-    box.home, 'Desktop', 'Hyperframes Video', 'Global-dir-test',
-    '.opencode', 'skills', 'install-hyperframes-skills',
-  );
+  const dest = bootstrapDest(box);
   assert.ok(
     bootstrap.stdout.includes(`Installed global bootstrap at ${dest}`),
     'bootstrap must install under the isolated home',
@@ -555,6 +715,156 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   assert.equal(agents, managedBlock(1), 'created guide must be exactly the pack managed section');
   assertManagedGuide(agents, managedBlockOf(packGuide(1)), 'cache install guide');
   assertReceipts(path.join(box.project, '.opencode', 'skills'), SKILL_IDS);
+});
+
+fixtureTest('an overlapping cache install and bootstrap refresh use one coherent cache generation', async () => {
+  const box = createSandbox('cache-overlap');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  seedProject(box.project);
+
+  // Revision 1 is the only generation in the live cache to start with.
+  const boot1 = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  assertInstallerSuccess(boot1, 'revision-1 bootstrap');
+  assertBootstrapCacheGeneration(box, 1, 'revision-1 bootstrap');
+
+  // Revision 2 is committed but not yet published: the refresh below races
+  // the reader against the still-live revision-1 cache.
+  upgradeFixtureRepo(repo, box.env);
+
+  const dest = bootstrapDest(box);
+  const liveSkills = path.join(dest, '.cache', 'pack', 'skills');
+  const preloadPath = path.join(box.root, 'pause-copy-on-live-cache.mjs');
+  writeFileSync(preloadPath, COPY_PAUSE_PRELOAD);
+
+  // The reader installs from the cache with the bootstrap-shipped launcher,
+  // the same entry point a project actually uses, and pauses on the first
+  // copy whose source is inside the live cache skills tree.
+  const child = startInstaller(['--mode', 'local', '--source', 'cache', '--project', box.project], {
+    cwd: box.project,
+    env: { ...box.env, HYPERFRAMES_TEST_LIVE_SKILLS: liveSkills },
+    script: path.join(dest, 'install.mjs'),
+    preload: pathToFileURL(preloadPath).href,
+  });
+
+  let refresh;
+  let reader;
+  try {
+    const paused = await waitForMessage(child, 'copy-paused', 'cache reader');
+    assert.ok(
+      String(paused.source).startsWith(liveSkills),
+      `reader must pause on a copy from inside the live cache skills tree\npaused at: ${paused.source}`,
+    );
+    // The competing revision-2 bootstrap starts while the reader is held
+    // mid-copy inside the cache.
+    refresh = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  } finally {
+    // Resume the reader on every path, then always wait for it and make sure
+    // no process outlives this test.
+    try { child.send({ event: 'resume' }); } catch { /* channel already closed */ }
+    try {
+      reader = await withTimeout(child.done, 60_000, 'cache reader install');
+    } finally {
+      await stopChild(child);
+    }
+  }
+
+  // 1) The competing refresh must lose the bootstrap lock. In a failing run
+  // this message also carries both sides' output: a refresh that succeeded
+  // concurrently (race observed) and whatever mixed bytes the reader
+  // produced.
+  assert.notEqual(
+    refresh.status, 0,
+    `competing refresh must fail on the busy bootstrap lock while the reader holds it.\n`
+      + `--- competing refresh ---\n${diagnostics(refresh)}\n--- reader ---\n${diagnostics(reader)}`,
+  );
+  assert.match(
+    `${refresh.stdout}${refresh.stderr}`, /Another install may be running/u,
+    `competing refresh must report the busy lock\n${diagnostics(refresh)}`,
+  );
+  assertBootstrapCacheGeneration(box, 1, 'failed competing refresh must leave the cache at revision 1');
+
+  // 2) The reader receives exactly one coherent generation: revision 1.
+  assert.ok(!reader.error, `cache reader must run to completion\n${diagnostics(reader)}`);
+  assert.equal(reader.status, 0, `cache reader must succeed\n${diagnostics(reader)}`);
+  assert.match(
+    reader.stdout, /Cache snapshot retained for this run at/u,
+    'cache reader must print the retained snapshot path',
+  );
+  const agents = readFileSync(path.join(box.project, 'AGENTS.md'), 'utf8');
+  assert.equal(agents, PROJECT_GUIDE_SEED + managedBlock(1), 'reader guide must be coherent revision 1');
+  assertManagedGuide(agents, managedBlockOf(packGuide(1)), 'reader guide');
+  const skillsDest = path.join(box.project, '.opencode', 'skills');
+  assert.equal(
+    readFileSync(path.join(skillsDest, 'media-use', 'SKILL.md'), 'utf8'), skillMarkdown('media-use', 1),
+    'reader media-use must be revision 1, never mixed with revision 2',
+  );
+  for (const id of SKILL_IDS) {
+    if (id === 'media-use') continue;
+    assert.equal(
+      readFileSync(path.join(skillsDest, id, 'SKILL.md'), 'utf8'), skillMarkdown(id, 1),
+      `${id} must carry fixture bytes`,
+    );
+  }
+  assertReceipts(skillsDest, SKILL_IDS);
+
+  // 3) Once the reader is done, the refresh can publish revision 2.
+  const retry = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  assertInstallerSuccess(retry, 'retry bootstrap after the reader finished');
+  assertBootstrapCacheGeneration(box, 2, 'retry bootstrap');
+
+  // 4) A second, isolated project cache install receives coherent revision 2.
+  const project2 = path.join(box.root, 'project2');
+  mkdirSync(project2, { recursive: true });
+  seedProject(project2);
+  const second = await runInstallerAsync(['--mode', 'local', '--source', 'cache', '--project', project2], {
+    cwd: box.root, env: box.env,
+  });
+  assertInstallerSuccess(second, 'second cache install');
+  const agents2 = readFileSync(path.join(project2, 'AGENTS.md'), 'utf8');
+  assert.equal(agents2, PROJECT_GUIDE_SEED + managedBlock(2), 'second project guide must be coherent revision 2');
+  const skillsDest2 = path.join(project2, '.opencode', 'skills');
+  assert.equal(
+    readFileSync(path.join(skillsDest2, 'media-use', 'SKILL.md'), 'utf8'), skillMarkdown('media-use', 2),
+    'second project media-use must be revision 2',
+  );
+  assert.equal(
+    readFileSync(path.join(skillsDest2, 'media-use', 'data', 'upgrade-note.md'), 'utf8'),
+    'New data added by the fixture upgrade commit.\n',
+    'second project must receive the revision-2 data file',
+  );
+  for (const id of SKILL_IDS) {
+    if (id === 'media-use') continue;
+    assert.equal(
+      readFileSync(path.join(skillsDest2, id, 'SKILL.md'), 'utf8'), skillMarkdown(id, 1),
+      `${id} must carry fixture bytes`,
+    );
+  }
+  assertReceipts(skillsDest2, SKILL_IDS);
+});
+
+fixtureTest('a corrupt cache is refused without touching the project', () => {
+  const box = createSandbox('cache-corrupt');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  seedProject(box.project);
+
+  const bootstrap = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  assertInstallerSuccess(bootstrap, 'bootstrap for corrupt-cache test');
+
+  // Corrupt the sandbox's own cached pack; no real cache is involved.
+  const cachedSkill = path.join(bootstrapDest(box), '.cache', 'pack', 'skills', 'media-use', 'SKILL.md');
+  writeFileSync(cachedSkill, `${readFileSync(cachedSkill, 'utf8')}\nCorrupt cache edit.\n`);
+  const before = snapshotTree(box.project);
+
+  const res = runInstaller(['--mode', 'local', '--source', 'cache', '--project', box.project], {
+    cwd: box.root, env: box.env,
+  });
+  assertInstallerFailure(res, /failed verification/u, 'corrupt cache refusal');
+  assert.deepEqual(
+    snapshotTree(box.project), before,
+    'a corrupt cache must produce no project changes',
+  );
 });
 
 after(() => {

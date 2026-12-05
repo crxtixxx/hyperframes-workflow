@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, writeFile,
+  chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, stat, writeFile,
 } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
@@ -275,26 +275,67 @@ function managedGuide(original, section) {
   return `${original.slice(0, start)}${managed}${original.slice(end)}`;
 }
 
+// Shared guard for the live cache pack: missing, symlinked and non-directory
+// states keep their existing messages, and the missing case never creates any
+// home directory.
+async function assertCachedPackDirectory(cachePack) {
+  try {
+    await assertNoSymlinkComponents(cachePack, { allowMissing: false });
+    const info = await lstat(cachePack);
+    if (info.isSymbolicLink() || !info.isDirectory()) fail('Cached pack is not a regular directory.');
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer option 3 to populate it.`);
+    }
+    throw error;
+  }
+}
+
 async function prepareSource({ source, repo }) {
   if (source === 'cache') {
     const root = await bootstrapRoot();
     const cachePack = path.join(root, '.cache', 'pack');
+    // Missing-cache guard first: reports without creating any home directories.
+    await assertCachedPackDirectory(cachePack);
+    // The same exclusive lock installBootstrap takes for the bootstrap tree
+    // (two levels above the skill root), so a concurrent refresh cannot swap
+    // the cache between the guards, the copy, and the verification. Holding
+    // it also freezes the mode and empty-directory metadata that the
+    // version-1 receipt does not hash.
+    const opencode = path.dirname(path.dirname(root));
+    const release = await writeExclusiveLock(opencode);
+    let snapshotTemp;
     try {
-      await assertNoSymlinkComponents(cachePack, { allowMissing: false });
-      const info = await lstat(cachePack);
-      if (info.isSymbolicLink() || !info.isDirectory()) fail('Cached pack is not a regular directory.');
-    } catch (error) {
-      if (error.code === 'ENOENT') {
-        fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer option 3 to populate it.`);
+      // Recheck the symlink and regular-directory guards under the lock,
+      // immediately before copying, so nothing can change between check and
+      // copy. The original cache is never read again after the release.
+      await assertCachedPackDirectory(cachePack);
+      // Private snapshot of the complete bootstrap directory — receipt and
+      // all — copied with the same copyTree staging uses, preserving its
+      // ignored-name and mode semantics. Verification, preflight, guide and
+      // skill bytes all come from this one generation from here on.
+      snapshotTemp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hyperframes-cache-')));
+      const snapshot = path.join(snapshotTemp, 'bootstrap');
+      await copyTree(root, snapshot);
+      try {
+        await assertOwnedAndUnmodified(snapshot);
+        const snapshotPack = path.join(snapshot, '.cache', 'pack');
+        await assertNoSymlinkComponents(snapshotPack, { allowMissing: false });
+        const packInfo = await lstat(snapshotPack);
+        if (packInfo.isSymbolicLink() || !packInfo.isDirectory()) fail('Cached pack is not a regular directory.');
+        console.log(`Cache snapshot retained for this run at ${snapshotTemp}`);
+        return { packRoot: snapshotPack, cleanup: async () => {} };
+      } catch (error) {
+        fail(`Local bootstrap cache failed verification at ${root}. Rerun installer option 3 to refresh it.\nDetails: ${error.message}`);
       }
-      throw error;
-    }
-    try {
-      await assertOwnedAndUnmodified(root);
     } catch (error) {
-      fail(`Local bootstrap cache failed verification at ${root}. Rerun installer option 3 to refresh it.\nDetails: ${error.message}`);
+      if (snapshotTemp) fail(`${error.message}\nCache snapshot retained for safety at: ${snapshotTemp}`);
+      throw error;
+    } finally {
+      // Released on every path — success, snapshot/copy failure, or
+      // verification failure — before any project lock is acquired.
+      await release();
     }
-    return { packRoot: cachePack, cleanup: async () => {} };
   }
   const sourceArg = repo || DEFAULT_REPO;
   const online = /^https:\/\/[^/]+(?:\/|$)/iu.test(sourceArg);
