@@ -1,0 +1,60 @@
+# Ownership matrix, usage stats, telemetry, privacy
+
+Maintainer-facing reference. Nothing here changes how you resolve or operate on media.
+
+## What it owns (the gaps HyperFrames leaves)
+
+HyperFrames owns media _playback_; media-use owns everything else. Each row is enforced by `packages/cli/src/media-use/lib/coverage.test.mjs` so the claim can't rot.
+
+| HyperFrames gap                            | media-use owns it via                                                                                                                                                                                                                                    |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Audio-only, no image/icon                  | `resolve --type image\|icon` (heygen asset search)                                                                                                                                                                                                       |
+| No third-party brand logos                 | `resolve --type logo` (theSVG → GitHub org avatar → domain favicon)                                                                                                                                                                                      |
+| No voice / audio generation                | `resolve --type voice` (HeyGen TTS free-usage path; optional local Kokoro) + the audio engine (`audio/scripts/audio.mjs`)                                                                                                                                |
+| Scattered/duplicated audio engine          | one consolidated engine under `audio/` (hyperframes-media retired)                                                                                                                                                                                       |
+| No agent media-ops (cut/reframe/transform) | `references/operations.md` + `resolve --from` to register outputs                                                                                                                                                                                        |
+| No transcript-driven cutting               | `scripts/transcript-cut.mjs` compiles word-timestamp edits into cut lists                                                                                                                                                                                |
+| No auto-duck / publish loudness            | `scripts/audio-duck.mjs` + `references/operations.md` loudnorm/sidechain recipes                                                                                                                                                                         |
+| No cross-project memory                    | global content-addressed cache + auto-promote (`~/.media`)                                                                                                                                                                                               |
+| Grade recipes and LUT freezing             | `resolve --type grade` emits a paste-ready recipe and `resolve --type lut` freezes validated `.cube` files; direct element analysis/authoring lives in `hyperframes media-treatment`                                                                     |
+| No image generation                        | `resolve --type image` — RAM-graded local mflux (FLUX), codex `image_gen` upsell                                                                                                                                                                         |
+| No video generation                        | `resolve --type video` — HeyGen avatar video first (free-usage path, sign-in nudge on auth failure), local LTX fallback (`videogen` ladder); image-to-video, photo-avatar, dub/translate remain manual `heygen` CLI recipes (`references/operations.md`) |
+| Weak local-model defaults                  | HeyGen free-usage path via the `heygen` CLI; local open-source tools only as opt-in alternatives                                                                                                                                                         |
+
+## Usage stats
+
+Use `resolve --stats` for a local, shareable report over the current project's `.media/` manifest, the global `~/.media/` cache, and local resolve misses. Human output is compact; add `--json` for a single machine-readable object, and `--days N` to window timestamped records.
+
+```bash
+npx hyperframes media-use resolve --stats --project . --days 7
+# media-use stats
+# total resolves: 12
+# misses: 2
+# hit rate: 86%
+```
+
+## Telemetry
+
+The bundled media-use helper is a compatibility no-op: `track()` sends nothing
+and `optedOut()` always returns true. The skill's `resolve` and edit tools
+therefore emit **no** usage events from this bundle, and no PostHog project key
+is included. The separately acquired official HyperFrames CLI is unchanged and
+keeps its own telemetry, identity and opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
+`DO_NOT_TRACK=1`, its config setting, and off in CI/dev); see the official CLI's
+documentation for that behavior. A no-op helper never waits on or fails from
+telemetry.
+
+HeyGen request tagging: every generating `heygen` call (TTS, avatar video, catalog
+search) carries the allowlisted `X-HeyGen-Client-Source: media-use` header, sourced
+from one shared constant (`HEYGEN_CLIENT_SOURCE_ARGV` in `packages/cli/src/media-use/lib/heygen-cli.mjs`)
+so a future call site can't silently ship untagged. Read-only discovery calls
+(`voice list`, `avatar list`) are intentionally left untagged.
+
+## Privacy
+
+This bundle's media-use helper does not read or write a telemetry install id and
+sends no usage events, so it does not link anything to a HeyGen account. The
+official HyperFrames CLI may still use its own shared install id and account
+linkage exactly as documented upstream; its opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
+`DO_NOT_TRACK=1`) govern that official tool, not this no-op helper. Intent text,
+file names and paths are not collected by this bundle because nothing is sent.

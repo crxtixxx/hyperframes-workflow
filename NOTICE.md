@@ -1,0 +1,77 @@
+# HyperFrames workflow bundle — notices and provenance
+
+## First-party source and changes
+
+The six skills `hyperframes`, `hyperframes-cli`, `hyperframes-registry`,
+`media-use`, `reverse-any-video`, and `style-sampling` are sourced from the
+official [HeyGen HyperFrames repository](https://github.com/heygen-com/hyperframes),
+tag `v0.9.72`, commit
+`cf28a00053074df2afeb20da225400bd0dc7add0`. The root `LICENSE` is the Apache
+License 2.0 supplied at that exact revision. These six skill trees were copied
+from the repository's `skills/` directory, not reconstructed from the npm
+package.
+
+`hyperframes-designer` is first-party content authored by Cristi, based on the
+local designer skill. It is included under Apache-2.0 with the user's approval.
+Its `SKILL.md` was adjusted for this fork: references to omitted examples and
+the private research archive were removed; the update guidance now assigns
+updates to this bundle's pack installer; optional upstream skills that are not
+included are identified as external.
+
+The following upstream files are intentionally modified in this bundle:
+
+- `skills/media-use/scripts/lib/telemetry.mjs`: the telemetry helper is a
+  compatible no-op (`track()` sends nothing; `optedOut()` returns true). The
+  upstream PostHog client key and telemetry collection/identity code are not
+  included. The official HyperFrames CLI itself is unchanged.
+- `skills/media-use/audio/scripts/lib/sfx.mjs`,
+  `skills/media-use/audio/scripts/lib/openverse.mjs`,
+  `skills/media-use/audio/scripts/audio.mjs`,
+  `skills/media-use/audio/references/sfx.md`,
+  `skills/media-use/references/resolve.md`,
+  `skills/media-use/references/setup-providers.md`, and
+  `skills/media-use/SKILL.md`: the standalone MP3 library is omitted; the SFX
+  provider row and all diagnostics now direct stocked/offline SFX use to the
+  separately acquired official CLI. `sfx.mjs` detects once, from the
+  filesystem, whether any manifest-backed audio exists (a custom `--sfx-lib`
+  still works) and routes unresolved cues to the missing-stock diagnostic
+  without listing unavailable files.
+- `skills/media-use/references/meta.md` and
+  `skills/media-use/references/telemetry-dashboard.md`: corrected to state that
+  this bundle's helper emits no telemetry, and to distinguish the unchanged
+  official CLI's telemetry and opt-outs.
+- `skills/hyperframes-designer/SKILL.md`: stale local example/research paths and
+  fork update directions were revised as described above.
+
+Other source files are from the identified upstream revision, subject to the
+filters below. This release intentionally omits upstream `*.test.*` and
+`*_test.py` files, Apple `.DS_Store` metadata, `.gitignore` files, environment
+files, and all standalone `media-use/audio/assets/sfx/*.mp3` files. It also
+omits the accompanying Pixabay `CREDITS.md`: none of those sound recordings is
+redistributed in this pack. The manifest is retained as metadata for a clear
+missing-audio diagnostic. The user's designer examples, renders, and private
+research archive are not included.
+
+## Third-party materials and dependencies
+
+The HyperFrames `code-editorial` preset includes these font files:
+
+- EB Garamond — `skills/hyperframes/assets/frame-presets/code-editorial/fonts/`,
+  notice `OFL-eb-garamond.txt`.
+- Inter — same directory, notice `OFL-inter.txt`.
+- JetBrains Mono — same directory, notice `OFL-jetbrains-mono.txt`.
+
+Each font's SIL Open Font License 1.1 notice is kept alongside its files. The
+font licenses apply independently of this bundle's Apache-2.0 license.
+
+No GSAP library, video, audio recording, or other standalone media is bundled.
+The skills describe or invoke independently installed tools and services,
+including Node.js/npm, FFmpeg, HyperFrames CLI, HeyGen, Google AI, Openverse,
+and optional local model tools. Their own terms apply. Some preset showcase
+HTML may load external browser libraries by URL; those are not vendored here.
+
+## License
+
+Except for separately licensed third-party fonts, the included first-party
+content is licensed under Apache License 2.0. See the accompanying `LICENSE`.
+Source changes and exclusions are summarized above.
