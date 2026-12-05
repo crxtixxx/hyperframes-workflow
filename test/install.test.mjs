@@ -753,9 +753,10 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
   const repo = path.join(box.root, 'repo');
   createFixtureRepo(repo, box.env);
   seedProject(box.project);
+  const competingEnv = { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: String(OVERLAP_GIT_DEADLINE_MS) };
 
   // Revision 1 is the only generation in the live cache to start with.
-  const boot1 = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  const boot1 = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: competingEnv });
   assertInstallerSuccess(boot1, 'revision-1 bootstrap');
   assertBootstrapCacheGeneration(box, 1, 'revision-1 bootstrap');
 
@@ -789,7 +790,6 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
   // Serial competing runs use the synchronous runner: while the parent
   // waits on one of them the reader is paused and sends nothing, so only
   // the reader itself needs the async IPC handshake.
-  const competingEnv = { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: String(OVERLAP_GIT_DEADLINE_MS) };
   let reader;
   try {
     const paused = await waitForMessage(child, 'copy-paused', 'cache reader');
