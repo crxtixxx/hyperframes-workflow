@@ -1,12 +1,13 @@
 # media-use usage dashboard
 
 This describes the dashboard schema of the **official upstream media-use
-telemetry**. In this bundle the skill helper is a no-op: it emits no events, so
-there is nothing for a dashboard to ingest from the bundled skill. The schema
-below applies only when the separately acquired official HyperFrames CLI/engine
-emits its own events under its own opt-outs. Local complement for this bundle:
-`resolve --stats` (same questions, from `.media/` + `~/.media`, no dashboard
-access needed).
+telemetry**. The bundled skill's local edit helpers (`transcribe`,
+`transcript-cut`, `audio-duck`) are a no-op helper: they emit no events, so
+those paths contribute nothing to a dashboard. `resolve` and the other CLI
+commands do not use that helper — they run the separately acquired official
+HyperFrames CLI, which emits the events below under its own telemetry and
+opt-outs. Local complement for this bundle: `resolve --stats` (same questions,
+from `.media/` + `~/.media`, no dashboard access needed).
 
 ## Identity (official CLI telemetry only)
 
@@ -15,8 +16,9 @@ studio** — its shared install id in `~/.hyperframes/config.json` (`anonymousId
 stitched to the HeyGen account (`$identify`, `distinct_id` = email/username) on
 sign-in. Not fully anonymous by design; pseudonymous before sign-in,
 account-linked after. `$ip:null`. Opt-out: `HYPERFRAMES_NO_TELEMETRY=1` /
-`DO_NOT_TRACK=1` (also CI, dev). The bundled skill helper is excluded from all of
-this because it sends nothing.
+`DO_NOT_TRACK=1` (also CI, dev). The bundled local edit helpers are excluded
+from all of this because they send nothing; `resolve` runs the official CLI and
+is covered by that tool's telemetry above.
 
 ## Event catalog (official CLI schema; not emitted by this bundle)
 

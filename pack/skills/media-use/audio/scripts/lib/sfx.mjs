@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { downloadTo } from "./heygen.mjs";
 import { OpenverseUnavailableError, searchOpenverseSfx, writeSfxCredit } from "./openverse.mjs";
-import { latestRecordFor } from "../../../scripts/lib/manifest.mjs";
+import { AGENT_SOURCES, latestRecordFor } from "../../../scripts/lib/manifest.mjs";
 import { agentWritePath } from "./media-record.mjs";
 
 export const BUNDLED_SFX_DIR = join(
@@ -142,28 +142,38 @@ export async function resolveSfx({ cues, hyperframesDir, sfxLibDir = BUNDLED_SFX
       bytes &&
       existsSync(join(hyperframesDir, rel)) &&
       readFileSync(join(hyperframesDir, rel)).equals(bytes);
+    // agentWritePath is a write path: only reach for a numbered file when source
+    // bytes actually exist to copy. Without them nothing will be written, so an
+    // existing file at the exact path is either an engine-owned earlier copy
+    // (reused) or the person's own file (left untouched, never relabelled).
     const destRel =
       fileFor.get(hit.file) ??
-      agentWritePath(hyperframesDir, `assets/sfx/${hit.file}`, {
-        anomalies,
-        taken: taken(),
-        // An unrecorded copy of the library file is one an engine run made before the manifest had it.
-        reusable: (rel) => !latestRecordFor(hyperframesDir, rel) && isLibraryCopy(rel),
-      });
+      (bytes
+        ? agentWritePath(hyperframesDir, `assets/sfx/${hit.file}`, {
+            anomalies,
+            taken: taken(),
+            // An unrecorded copy of the library file is one an engine run made before the manifest had it.
+            reusable: (rel) => !latestRecordFor(hyperframesDir, rel) && isLibraryCopy(rel),
+          })
+        : `assets/sfx/${hit.file}`);
     const dest = join(hyperframesDir, destRel);
-    // Some installs of the skill ship manifest.json without the mp3s. An entry
-    // pointing at a file we never copied would silently drop downstream, so
-    // skip the cue with a loud anomaly instead.
     if (bytes) {
       if (!isLibraryCopy(destRel)) copyFileSync(src, dest);
-    } else if (!existsSync(dest)) {
-      anomalies.push(
-        library.audioPresent
-          ? `sfx "${name}" (id ${id}): bundled file ${hit.file} missing from the local ` +
-              `library (${sfxLibDir}) — skipped.`
-          : `sfx "${name}" (id ${id}): ${MISSING_STOCK}`,
-      );
-      return null;
+    } else {
+      // No source bytes: skip unless this exact file already exists and was made
+      // by the engine in an earlier run (existing cache reuse). A person's file
+      // at the colliding path is never claimed and never gets a fake "writing …
+      // instead" note — nothing is written here at all.
+      const engineOwned = AGENT_SOURCES.includes(latestRecordFor(hyperframesDir, destRel)?.source);
+      if (!(existsSync(dest) && (fileFor.has(hit.file) || engineOwned))) {
+        anomalies.push(
+          library.audioPresent
+            ? `sfx "${name}" (id ${id}): bundled file ${hit.file} missing from the local ` +
+                `library (${sfxLibDir}) — skipped.`
+            : `sfx "${name}" (id ${id}): ${MISSING_STOCK}`,
+        );
+        return null;
+      }
     } // else the engine's earlier copy at dest stands in for the file this install lacks
     fileFor.set(hit.file, destRel);
     return {

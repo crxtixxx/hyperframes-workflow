@@ -36,11 +36,13 @@ npx hyperframes media-use resolve --stats --project . --days 7
 ## Telemetry
 
 The bundled media-use helper is a compatibility no-op: `track()` sends nothing
-and `optedOut()` always returns true. The skill's `resolve` and edit tools
-therefore emit **no** usage events from this bundle, and no PostHog project key
-is included. The separately acquired official HyperFrames CLI is unchanged and
-keeps its own telemetry, identity and opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
-`DO_NOT_TRACK=1`, its config setting, and off in CI/dev); see the official CLI's
+and `optedOut()` always returns true, so the **local edit helpers** (`transcribe`,
+`transcript-cut`, `audio-duck` and the audio engine) emit **no** usage events
+from this bundle, and no PostHog project key is included. `resolve` (and the
+other CLI commands) do not go through that helper: they run the separately
+acquired official HyperFrames CLI, which is unchanged and keeps its own
+telemetry, identity and opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
+`DO_NOT_TRACK=1`, its config setting, and off in CI/dev); see that tool's
 documentation for that behavior. A no-op helper never waits on or fails from
 telemetry.
 
@@ -52,9 +54,10 @@ so a future call site can't silently ship untagged. Read-only discovery calls
 
 ## Privacy
 
-This bundle's media-use helper does not read or write a telemetry install id and
-sends no usage events, so it does not link anything to a HeyGen account. The
-official HyperFrames CLI may still use its own shared install id and account
-linkage exactly as documented upstream; its opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
-`DO_NOT_TRACK=1`) govern that official tool, not this no-op helper. Intent text,
-file names and paths are not collected by this bundle because nothing is sent.
+This bundle's local edit helpers do not read or write a telemetry install id and
+send no usage events, so they do not link anything to a HeyGen account.
+`resolve` runs the official CLI, which may still use its own shared install id
+and account linkage exactly as documented upstream; its opt-outs
+(`HYPERFRAMES_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`) govern that official tool, not
+this no-op helper. Intent text, file names and paths are not collected by the
+bundled helpers because nothing is sent.
