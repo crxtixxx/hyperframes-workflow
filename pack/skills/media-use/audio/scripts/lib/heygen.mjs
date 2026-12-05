@@ -9,6 +9,9 @@ import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // $HYPERFRAMES_API_KEY from the shell → the API key saved in ~/.hyperframes/credentials →
 // a key from a nearby project .env, only when nothing is saved. An expired login gives way to the shell's
 // env key, never to the saved API key or a project .env key ($HYPERFRAMES_CONFIG_DIR overrides the dir).
+// heygenAuthHeaders({ allowApiKeyFallback: false }) is the strict narration (TTS) mode: an expired, foreign or
+// unreadable saved login surfaces its own diagnostic instead of a shell API key standing in for it, and a key
+// recognizable as a project's (its .env, or origins the CLI inherited) never pays for a host gateway.
 // $HEYGEN_API_BASE moves every request to that host, as it does for the
 // heygen CLI; plain HTTP needs $HEYGEN_ALLOW_HTTP=1, as there.
 // Vendored so the skill ships standalone. Pure node.
@@ -247,12 +250,38 @@ export function heygenCredential() {
   return cred?.unreadable ? null : cred;
 }
 
+// Where HEYGEN_API_KEY came from when it is not the person's own credential: a project .env, or a folder the
+// CLI recorded as the project origin it inherited the key from. Null when it is the shell's own key (or unset).
+function projectGatewayKeyOrigin() {
+  const dir = projectKeyDir("HEYGEN_API_KEY");
+  if (dir !== undefined) return `a project .env (${terminalText(join(dir, ".env"))})`;
+  try {
+    const origins = JSON.parse(process.env.HYPERFRAMES_PROJECT_ENV_ORIGINS || "{}");
+    const inherited = origins?.["HEYGEN_API_KEY"];
+    if (typeof inherited === "string" && inherited && process.env.HEYGEN_API_KEY)
+      return `an inherited project origin (${terminalText(inherited)})`;
+  } catch {
+    // An unreadable origins record leaves the key unrecognizable as the project's, so it stands as the shell's own.
+  }
+  return null;
+}
+
 // heygenCredential's answer, or { unreadable: { file, code } } when the credentials path exists but cannot be read
 // (a folder, a locked ~/.hyperframes), so heygenAuthHeaders can say to fix that path: logging in again would fail there too.
 // Read without checking first, so the file cannot change between a check and the read.
-function resolveCredential() {
+// `allowApiKeyFallback: false` (strict TTS narration mode, see the header) changes two answers: a stored login
+// that is expired, foreign or unreadable is returned as-is so its diagnostic surfaces instead of a shell API
+// key standing in for it, and a project-origin key is refused as the credential for a host gateway. Every other
+// answer — and the default every other feature uses — is unchanged.
+function resolveCredential({ allowApiKeyFallback = true } = {}) {
   const gatewayKey = hostGatewayKey();
-  if (gatewayKey) return { headers: { "X-Api-Key": gatewayKey } };
+  if (gatewayKey) {
+    if (!allowApiKeyFallback) {
+      const origin = projectGatewayKeyOrigin();
+      if (origin) return { projectGatewayKey: { origin } };
+    }
+    return { headers: { "X-Api-Key": gatewayKey } };
+  }
   // Every other credential belongs to HeyGen: a base on any other host gets none of them.
   if (!heygenOwnBase()) return null;
   const accessToken = process.env.HEYGEN_ACCESS_TOKEN;
@@ -262,6 +291,8 @@ function resolveCredential() {
   const stored = storedCredential();
   // A live login wins over a shell key; an expired, foreign or unreadable store gives way only to a shell key.
   if (stored?.headers && "Authorization" in stored.headers) return stored;
+  // Strict TTS: the saved session is the credential its own diagnostic describes — never a shell API key.
+  if (!allowApiKeyFallback && stored && !stored.headers) return stored;
   if (shellName) return { headers: { "X-Api-Key": process.env[shellName] } };
   // A project .env key is used only when nothing is saved.
   const projectName = envNames[0];
@@ -325,9 +356,10 @@ export function heygenAuthMethod() {
   return "Authorization" in cred.headers ? "oauth" : "api_key";
 }
 
-// → auth headers object, or throw with a fix hint.
-export function heygenAuthHeaders() {
-  const cred = resolveCredential();
+// → auth headers object, or throw with a fix hint. `allowApiKeyFallback: false` is the strict TTS narration
+// mode described on resolveCredential; every other caller keeps the default behavior.
+export function heygenAuthHeaders({ allowApiKeyFallback = true } = {}) {
+  const cred = resolveCredential({ allowApiKeyFallback });
   if (cred?.headers) {
     // Only tag OAuth (Bearer) traffic as cli-source — the backend uses it to
     // grant the free allowance for OAuth requests and ignores it for API-key
@@ -337,6 +369,10 @@ export function heygenAuthHeaders() {
       ? { ...cred.headers, ...HEYGEN_CLI_SOURCE_HEADERS, ...HEYGEN_CLIENT_SOURCE_HEADERS }
       : { ...cred.headers, ...HEYGEN_CLIENT_SOURCE_HEADERS };
   }
+  if (cred?.projectGatewayKey)
+    throw new Error(
+      `HEYGEN_API_KEY for the configured HEYGEN_API_BASE came from ${cred.projectGatewayKey.origin} — set your own $HEYGEN_API_KEY in the shell to use that gateway, or remove it from the project`,
+    );
   if (cred?.unreadable)
     throw new Error(
       `HeyGen credentials at ${cred.unreadable.file} can't be read (${cred.unreadable.code}) — fix or remove that path, then run \`npx hyperframes auth login\``,

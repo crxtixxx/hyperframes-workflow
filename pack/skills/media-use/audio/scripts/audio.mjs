@@ -5,10 +5,12 @@
 //
 //   node <MEDIA_DIR>/scripts/audio.mjs --request ./audio_request.json --hyperframes . --out ./audio_meta.json
 //
-// TTS and BGM degrade on ONE switch — whether HeyGen is configured (credential
-// present, NOT the CLI). SFX needs no credential. This mirrors ../SKILL.md:
+// TTS's route comes ONLY from an explicit selection (request.provider / --provider);
+// missing or "auto" is the local Kokoro route — an available key alone never selects
+// a remote narration route (DA-015). BGM still degrades on whether HeyGen is
+// configured (credential present, NOT the CLI); SFX needs no credential. This mirrors ../SKILL.md:
 //
-//   TTS : HeyGen REST → ElevenLabs → Kokoro (CLI)
+//   TTS : explicit heygen | elevenlabs | gemini | kokoro → else Kokoro (CLI, local)
 //   BGM : HeyGen retrieve  → (no credential) Lyria/MusicGen generate
 //   SFX : Openverse (CC0 / CC BY) → (if available) local library → skip
 //
@@ -96,6 +98,10 @@ const only = new Set(
     .filter(Boolean),
 );
 const providerOverride = flag("provider", null);
+// A bare `--provider` (no value at all, or the next token is another flag) is a mistake —
+// not a request to fall back to request.provider. Reject it before anything runs (DA-015).
+if (argv.includes("--provider") && (!providerOverride || providerOverride.startsWith("--")))
+  die("--provider needs a value: auto | heygen | elevenlabs | kokoro | gemini");
 const bgmModeOverride = flag("bgm-mode", null);
 const noBgm = has("no-bgm");
 const voiceOverride = flag("voice", null);
@@ -140,6 +146,10 @@ const anomalies = [];
 let voices = prev.voices ?? [];
 let ttsProvider = prev.tts_provider ?? null;
 let voiceId = prev.voice_id ?? null;
+// Auth for the selected HeyGen route, resolved ONCE in strict narration mode before any
+// remote catalog or speech call, then passed through to both — never re-resolved
+// mid-request, so the whole route travels on one credential (DA-015).
+let heygenTtsHeaders;
 if (only.has("tts") && lines.length) {
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
@@ -152,17 +162,28 @@ if (only.has("tts") && lines.length) {
     die(e.message);
   }
   if (lines.some((l) => !l.audio)) {
+    // The CLI --provider wins over request.provider; missing/"auto" is local Kokoro.
+    // An explicit choice that cannot be honored fails here with its reason (no fallback).
     try {
-      ttsProvider = pickProvider(
-        providerOverride || (request.provider === "auto" ? null : request.provider),
-      );
+      ttsProvider = pickProvider(providerOverride ?? request.provider ?? null);
     } catch (e) {
       die(e.message);
+    }
+    if (ttsProvider === "heygen") {
+      try {
+        // Strict narration mode: a saved session that is expired/foreign/unreadable surfaces
+        // its own diagnostic instead of a shell API key standing in for it, and a project's
+        // key never pays for a host gateway. An API key that is the only credential is fine.
+        heygenTtsHeaders = heygenAuthHeaders({ allowApiKeyFallback: false });
+      } catch (e) {
+        die(e.message);
+      }
     }
     voiceId = await resolveVoiceId({
       provider: ttsProvider,
       userVoice: voiceOverride || request.voice,
       lang,
+      headers: heygenTtsHeaders,
     });
   } else {
     ttsProvider = "recording"; // every line is the person's own recording: no TTS provider to pick
@@ -202,6 +223,7 @@ if (only.has("tts") && lines.length) {
           style: flag("style", line.style ?? request.style),
           wavAbs: abs,
           hyperframesDir,
+          headers: heygenTtsHeaders,
         });
     if (!ok) {
       anomalies.push(

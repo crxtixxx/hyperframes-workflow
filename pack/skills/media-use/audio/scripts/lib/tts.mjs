@@ -1,8 +1,10 @@
 import "../../../scripts/lib/windows-exe-search.mjs";
 import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
 import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
-// tts.mjs — multi-provider TTS for the media audio engine. The provider chain,
-// auto-detected from env, is the one documented in ../SKILL.md:
+// tts.mjs — multi-provider TTS for the media audio engine. A route is chosen ONLY from an explicit
+// selection (request.provider / --provider): missing or "auto" is the local Kokoro route, and no
+// credential is ever probed to pick a route (DA-015 — an available key alone never sends narration
+// anywhere). The explicit providers, as documented in ../SKILL.md:
 //
 //   1. HeyGen (Starfish)  — $HEYGEN_API_KEY / $HYPERFRAMES_API_KEY / ~/.hyperframes.
 //        Direct v3 REST (NOT `hyperframes tts`, which in the published build is
@@ -12,8 +14,10 @@ import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
 //        word timings → caller chains transcribeWav().
 //   3. Kokoro-82M (local) — always available, via the published `hyperframes tts`
 //        CLI. No word timings → caller chains transcribeWav().
+//   4. Gemini             — $GEMINI_API_KEY etc. (see gemini-auth.mjs).
 //
-// "HeyGen available" is decided by CREDENTIAL presence (heygenCredential), never
+// An explicit choice that cannot be honored fails with its reason instead of switching payer or
+// provider. "HeyGen available" is decided by CREDENTIAL presence (heygenCredential), never
 // by the CLI — see the note above.
 
 import { spawn, spawnSync } from "node:child_process";
@@ -44,33 +48,33 @@ export function elevenlabsAvailable() {
   return r.status === 0;
 }
 
-// First available provider wins; an explicit choice is honored (and validated).
+// A selection is honored (and validated); missing or "auto" is the local Kokoro route. No credential
+// is probed to choose a route: an available key alone never selects a remote narration destination
+// (DA-015). An explicit choice that is unavailable fails with its reason — never a silent switch of
+// payer or provider.
 export function pickProvider(userProvider) {
-  if (userProvider) {
-    if (!["heygen", "elevenlabs", "kokoro", "gemini"].includes(userProvider))
-      throw new Error(`invalid provider "${userProvider}" (heygen | elevenlabs | kokoro | gemini)`);
-    if (userProvider === "gemini" && !geminiConfigured())
-      throw new Error(
-        "provider=gemini needs GEMINI_API_KEY or GOOGLE_API_KEY, or service-account credentials (GOOGLE_APPLICATION_CREDENTIALS or GCS_CREDS)",
-      );
-    // heygenAuthHeaders owns the reason and its fix: no credential, or a credentials path that cannot be read.
-    if (userProvider === "heygen" && !heygenAvailable()) heygenAuthHeaders();
-    if (userProvider === "elevenlabs" && !process.env.ELEVENLABS_API_KEY)
-      throw new Error("provider=elevenlabs but $ELEVENLABS_API_KEY is not set");
-    if (userProvider === "elevenlabs") noteProjectElevenLabsKey();
-    return userProvider;
-  }
-  if (heygenAvailable()) return "heygen";
-  if (!elevenlabsAvailable()) return "kokoro";
-  noteProjectElevenLabsKey();
-  return "elevenlabs";
+  if (!userProvider || userProvider === "auto") return "kokoro";
+  if (!["heygen", "elevenlabs", "kokoro", "gemini"].includes(userProvider))
+    throw new Error(`invalid provider "${userProvider}" (heygen | elevenlabs | kokoro | gemini)`);
+  if (userProvider === "gemini" && !geminiConfigured())
+    throw new Error(
+      "provider=gemini needs GEMINI_API_KEY or GOOGLE_API_KEY, or service-account credentials (GOOGLE_APPLICATION_CREDENTIALS or GCS_CREDS)",
+    );
+  // heygenAuthHeaders owns the reason and its fix: no credential, or a credentials path that cannot be read.
+  if (userProvider === "heygen" && !heygenAvailable()) heygenAuthHeaders();
+  if (userProvider === "elevenlabs" && !process.env.ELEVENLABS_API_KEY)
+    throw new Error("provider=elevenlabs but $ELEVENLABS_API_KEY is not set");
+  if (userProvider === "elevenlabs") noteProjectElevenLabsKey();
+  return userProvider;
 }
 
 // ── voice resolution ──────────────────────────────────────────────────────────
 // HeyGen /v3/voices/speech only accepts STARFISH voice_ids; auto-pick the first
 // English public starfish voice when none is pinned. ElevenLabs/Kokoro have
-// their own defaults.
-export async function resolveVoiceId({ provider, userVoice, lang = "en" }) {
+// their own defaults. `headers` is the auth the entrypoint resolved ONCE for the
+// selected HeyGen route: the catalog below and the speech call must travel on
+// the same credential. Only a heygen caller needs to pass it.
+export async function resolveVoiceId({ provider, userVoice, lang = "en", headers }) {
   if (userVoice) return userVoice;
   if (provider === "gemini") return "Kore";
   if (provider === "elevenlabs") return "21m00Tcm4TlvDq8ikWAM"; // Rachel
@@ -84,7 +88,7 @@ export async function resolveVoiceId({ provider, userVoice, lang = "en" }) {
   if (lang === "en") return "05f19352e8f74b0392a8f411eba40de1"; // Marcia · English · female
   // Non-English: no fixed default — fall back to the first matching catalog voice.
   const payload = await heygenJSON(`/voices?engine=starfish&type=public&limit=50`, {
-    headers: heygenAuthHeaders(),
+    headers: headers ?? heygenAuthHeaders(),
   });
   const voices = payload.data ?? payload.voices ?? [];
   const pick = voices.find((v) => v.language === "English") ?? voices[0];
@@ -297,8 +301,11 @@ export async function synthesizeOne({
   style,
   wavAbs,
   hyperframesDir,
+  headers,
 }) {
-  if (provider === "heygen") return synthesizeHeygen({ text, voiceId, lang, speed, wavAbs });
+  // `headers`: the auth the entrypoint resolved once for the selected HeyGen route (DA-015) —
+  // passed straight through so catalog and speech travel on the same credential.
+  if (provider === "heygen") return synthesizeHeygen({ text, voiceId, lang, speed, wavAbs, headers });
   if (provider === "gemini")
     return synthesizeGemini({ text, voiceId, model, style, speed, wavAbs });
   if (provider === "elevenlabs") {
@@ -342,10 +349,13 @@ export function synthResult(r, wavAbs, label) {
 }
 
 // `deps` is injectable for tests; production uses the real network/ffmpeg impls.
+// `headers` (first argument) is the auth the entrypoint resolved once for the selected HeyGen
+// route: when given, it is used as-is and no credential is re-resolved mid-request. Without it
+// the resolver runs here, exactly as before (library callers, tests via deps.heygenAuthHeaders).
 // Every failure path returns an `error` string so the caller can surface WHY a
 // line was dropped instead of the bare "TTS failed" that hid the real cause
 // (e.g. an HTTP 402 plan_upgrade_required thrown by heygenJSON was swallowed).
-export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, deps = {}) {
+export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs, headers }, deps = {}) {
   const requestJSON = deps.heygenJSON ?? heygenJSON;
   const authHeaders = deps.heygenAuthHeaders ?? heygenAuthHeaders;
   const fetchImpl = deps.fetch ?? fetch;
@@ -356,7 +366,7 @@ export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs }, d
     if (lang !== "en") body.language = lang;
     const payload = await requestJSON(`/voices/speech`, {
       method: "POST",
-      headers: authHeaders(),
+      headers: headers ?? authHeaders(),
       body,
     });
     const inner = payload.data ?? payload;

@@ -67,7 +67,13 @@ const listOnly = flag("list") === true;
 loadEnvFromDir(process.cwd());
 let authHeaders;
 try {
-  authHeaders = heygenAuthHeaders();
+  // The explicit HeyGen direct launcher IS the route selection, so it resolves its auth
+  // ONCE, in strict narration mode (DA-015): a saved session that is expired/foreign/
+  // unreadable surfaces its own diagnostic instead of a shell API key standing in for
+  // it, and a project's key never pays for a host gateway. An API key that is the only
+  // credential is fine — this launcher was asked for HeyGen explicitly. The same headers
+  // go to --list (catalog) and to the synthesis call below; nothing re-resolves them.
+  authHeaders = heygenAuthHeaders({ allowApiKeyFallback: false });
 } catch (e) {
   die(e.message);
 }
@@ -91,7 +97,7 @@ const text =
     : positional;
 if (!text) die("input text is empty");
 
-const voiceId = await resolveVoiceId({ provider: "heygen", userVoice, lang });
+const voiceId = await resolveVoiceId({ provider: "heygen", userVoice, lang, headers: authHeaders });
 if (!userVoice) console.error(terminalText(`· using voice ${voiceId}`));
 
 // ---------- synthesize (shared engine code) ----------
@@ -103,6 +109,7 @@ const { ok, words, error } = await synthesizeOne({
   speed,
   wavAbs: output,
   hyperframesDir: process.cwd(),
+  headers: authHeaders,
 });
 // HeyGen's own refusal, verbatim: a caller shows it or acts on it (a deleted voice, a limit).
 if (!ok) die(error ?? "synthesis failed (HeyGen request/transcode error)");
