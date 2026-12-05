@@ -71,11 +71,12 @@ function assertInstallerFailure(res, outputPattern, label) {
 }
 
 // script defaults to the checkout's installer; the cache test passes the copy
-// the bootstrap shipped instead.
-function runInstaller(args, { cwd, env, script = INSTALLER }) {
+// the bootstrap shipped instead. timeout bounds a serial run (default 60 s);
+// the overlap test passes a smaller competing deadline explicitly.
+function runInstaller(args, { cwd, env, script = INSTALLER, timeout = 60_000 }) {
   // Absolute argv entries; no shell is involved, so spaces in paths are safe.
   return spawnSync(process.execPath, [script, ...args], {
-    cwd, env, encoding: 'utf8', timeout: 60_000,
+    cwd, env, encoding: 'utf8', timeout,
   });
 }
 
@@ -155,7 +156,8 @@ function waitForMessage(child, event, label) {
   });
 }
 
-// Guarantees no process outlives a failed test: TERM first, KILL as a bound.
+// Guarantees no process outlives a failed test: TERM first, KILL as a bound,
+// then a bounded final wait so even an unkillable child cannot hang the suite.
 async function stopChild(child) {
   if (child.exitCode === null && child.signalCode === null) {
     child.kill('SIGTERM');
@@ -163,20 +165,11 @@ async function stopChild(child) {
       await withTimeout(child.done, 10_000, 'child shutdown');
     } catch {
       child.kill('SIGKILL');
-      await child.done;
+      await withTimeout(child.done, 5_000, 'child SIGKILL shutdown').catch(() => {});
     }
+    return;
   }
   await child.done;
-}
-
-async function runInstallerAsync(args, { cwd, env, script = INSTALLER, preload } = {}) {
-  const child = startInstaller(args, { cwd, env, script, preload });
-  try {
-    return await withTimeout(child.done, 60_000, `async installer (${args.join(' ')})`);
-  } catch (error) {
-    await stopChild(child);
-    throw error;
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,42 +259,70 @@ const BOOTSTRAP_SKILL = [
 
 // Loaded with --import into the reader child. Wraps fs/promises copyFile via
 // the default export plus syncBuiltinESMExports (the installer imports the
-// named binding), so the first copy whose source lives inside the live cache
-// skills tree pauses right after the original copy succeeds and reports the
-// pause over IPC, then waits — bounded — for the parent's resume message.
+// named binding) and runs two deterministic handshakes, each bounded by
+// HYPERFRAMES_TEST_PAUSE_MS and each waiting for the parent's resume message:
+//
+//   1. copy-paused — the first copy whose SOURCE lives inside the live cache
+//      skills tree: the snapshot copy the reader makes while it still holds
+//      the bootstrap lock. The destination is deliberately not matched.
+//   2. stage-paused — the first copy whose DESTINATION lives inside the
+//      selected project's .opencode/.hyperframes-stage-* tree, checked after
+//      that copy succeeds. The source is deliberately not matched, so a
+//      reader that stages from a live path still handshakes and is caught by
+//      the parent's byte assertions instead of hanging the harness.
+//
+// The second handshake is armed only after the first has been resumed, so it
+// is always the second pause of this run.
 const COPY_PAUSE_PRELOAD = `
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 
 const liveSkills = process.env.HYPERFRAMES_TEST_LIVE_SKILLS;
+const stagePrefix = process.env.HYPERFRAMES_TEST_STAGE_PREFIX;
+const pauseMs = Number(process.env.HYPERFRAMES_TEST_PAUSE_MS);
 if (!liveSkills) throw new Error('HYPERFRAMES_TEST_LIVE_SKILLS is required');
+if (!stagePrefix) throw new Error('HYPERFRAMES_TEST_STAGE_PREFIX is required');
+if (!Number.isFinite(pauseMs) || pauseMs <= 0) {
+  throw new Error('HYPERFRAMES_TEST_PAUSE_MS must be a positive number of milliseconds');
+}
 if (typeof process.send !== 'function') throw new Error('the pause preload requires an IPC channel');
 
 const originalCopyFile = fs.copyFile;
-let paused = false;
+let copyPaused = false;
+let stagePaused = false;
+
+async function pause(event, detail) {
+  process.send({ event, ...detail });
+  await new Promise((resolve, reject) => {
+    let timer;
+    const onMessage = (message) => {
+      if (message && message.event === 'resume') {
+        clearTimeout(timer);
+        // Remove the listener: a lingering 'message' listener refs the IPC
+        // channel and would keep the finished installer process alive.
+        process.off('message', onMessage);
+        resolve();
+      }
+    };
+    timer = setTimeout(() => {
+      process.off('message', onMessage);
+      reject(new Error(\`timed out waiting for the resume message after \${pauseMs} ms\`));
+    }, pauseMs);
+    process.on('message', onMessage);
+  });
+}
+
 fs.copyFile = async (...args) => {
   const result = await originalCopyFile.apply(fs, args);
   const source = String(args[0]);
-  if (!paused && source.startsWith(liveSkills)) {
-    paused = true;
-    process.send({ event: 'copy-paused', source });
-    await new Promise((resolve, reject) => {
-      let timer;
-      const onMessage = (message) => {
-        if (message && message.event === 'resume') {
-          clearTimeout(timer);
-          // Remove the listener: a lingering 'message' listener refs the IPC
-          // channel and would keep the finished installer process alive.
-          process.off('message', onMessage);
-          resolve();
-        }
-      };
-      timer = setTimeout(() => {
-        process.off('message', onMessage);
-        reject(new Error('timed out waiting for the resume message'));
-      }, 30000);
-      process.on('message', onMessage);
-    });
+  const dest = String(args[1]);
+  if (!copyPaused && source.startsWith(liveSkills)) {
+    copyPaused = true;
+    await pause('copy-paused', { source });
+  }
+  if (!stagePaused && copyPaused && dest.startsWith(stagePrefix)) {
+    stagePaused = true;
+    await pause('stage-paused', { dest });
   }
   return result;
 };
@@ -717,6 +738,16 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   assertReceipts(path.join(box.project, '.opencode', 'skills'), SKILL_IDS);
 });
 
+// Deadline hierarchy for the overlap handshake. Every value is an explicit
+// fixture constant, never inherited from the ambient environment: the
+// reader's bounded pause outlasts the competing installer's hard run
+// deadline, which outlasts the Git deadline that fixture sets for the
+// competing clone. No ambient HYPERFRAMES_GIT_TIMEOUT_MS is picked up
+// anywhere else (isolatedEnv drops it).
+const OVERLAP_PAUSE_BOUND_MS = 60_000;
+const OVERLAP_COMPETING_DEADLINE_MS = 20_000;
+const OVERLAP_GIT_DEADLINE_MS = 8_000;
+
 fixtureTest('an overlapping cache install and bootstrap refresh use one coherent cache generation', async () => {
   const box = createSandbox('cache-overlap');
   const repo = path.join(box.root, 'repo');
@@ -724,7 +755,7 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
   seedProject(box.project);
 
   // Revision 1 is the only generation in the live cache to start with.
-  const boot1 = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  const boot1 = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
   assertInstallerSuccess(boot1, 'revision-1 bootstrap');
   assertBootstrapCacheGeneration(box, 1, 'revision-1 bootstrap');
 
@@ -734,20 +765,31 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
 
   const dest = bootstrapDest(box);
   const liveSkills = path.join(dest, '.cache', 'pack', 'skills');
+  const stagePrefix = path.join(box.project, '.opencode', '.hyperframes-stage-');
   const preloadPath = path.join(box.root, 'pause-copy-on-live-cache.mjs');
   writeFileSync(preloadPath, COPY_PAUSE_PRELOAD);
 
   // The reader installs from the cache with the bootstrap-shipped launcher,
-  // the same entry point a project actually uses, and pauses on the first
-  // copy whose source is inside the live cache skills tree.
+  // the same entry point a project actually uses. It pauses twice: on the
+  // first copy from the live cache skills tree (while it still holds the
+  // bootstrap lock) and, after that resume, on the first copy into the
+  // selected project's stage directory.
   const child = startInstaller(['--mode', 'local', '--source', 'cache', '--project', box.project], {
     cwd: box.project,
-    env: { ...box.env, HYPERFRAMES_TEST_LIVE_SKILLS: liveSkills },
+    env: {
+      ...box.env,
+      HYPERFRAMES_TEST_LIVE_SKILLS: liveSkills,
+      HYPERFRAMES_TEST_STAGE_PREFIX: stagePrefix,
+      HYPERFRAMES_TEST_PAUSE_MS: String(OVERLAP_PAUSE_BOUND_MS),
+    },
     script: path.join(dest, 'install.mjs'),
     preload: pathToFileURL(preloadPath).href,
   });
 
-  let refresh;
+  // Serial competing runs use the synchronous runner: while the parent
+  // waits on one of them the reader is paused and sends nothing, so only
+  // the reader itself needs the async IPC handshake.
+  const competingEnv = { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: String(OVERLAP_GIT_DEADLINE_MS) };
   let reader;
   try {
     const paused = await waitForMessage(child, 'copy-paused', 'cache reader');
@@ -755,36 +797,57 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
       String(paused.source).startsWith(liveSkills),
       `reader must pause on a copy from inside the live cache skills tree\npaused at: ${paused.source}`,
     );
-    // The competing revision-2 bootstrap starts while the reader is held
-    // mid-copy inside the cache.
-    refresh = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
-  } finally {
-    // Resume the reader on every path, then always wait for it and make sure
-    // no process outlives this test.
+
+    // 1) The competing revision-2 bootstrap runs while the reader holds the
+    // bootstrap lock mid-copy inside the cache and must be refused. In a
+    // failing run this message also carries both sides' output: a refresh
+    // that succeeded concurrently (race observed) and whatever mixed bytes
+    // the reader produced.
+    const refresh = runInstaller(['--mode', 'bootstrap', '--repo', repo], {
+      cwd: box.root, env: competingEnv, timeout: OVERLAP_COMPETING_DEADLINE_MS,
+    });
+    assert.notEqual(
+      refresh.status, 0,
+      `competing refresh must fail on the busy bootstrap lock while the reader holds it.\n`
+        + `--- competing refresh ---\n${diagnostics(refresh)}\n`
+        + `--- reader ---\n${diagnostics({ status: null, ...child.getOutput() })}`,
+    );
+    assert.match(
+      `${refresh.stdout}${refresh.stderr}`, /Another install may be running/u,
+      `competing refresh must report the busy lock\n${diagnostics(refresh)}`,
+    );
+    assertBootstrapCacheGeneration(box, 1, 'failed competing refresh must leave the cache at revision 1');
+
+    // The stage-paused listener is registered before the first resume is
+    // sent, so the second handshake can never race an unlistened IPC message.
+    const stagedPromise = waitForMessage(child, 'stage-paused', 'cache reader project stage');
     try { child.send({ event: 'resume' }); } catch { /* channel already closed */ }
-    try {
-      reader = await withTimeout(child.done, 60_000, 'cache reader install');
-    } finally {
-      await stopChild(child);
-    }
+    const staged = await stagedPromise;
+    assert.ok(
+      String(staged.dest).startsWith(stagePrefix),
+      `reader must pause on the first copy into the project stage directory\npaused at: ${staged.dest}`,
+    );
+
+    // 2) Revision 2 publishes successfully while the reader is paused inside
+    // the project stage: the reader released the bootstrap lock when it
+    // finished the snapshot, and the project lock it now holds is a
+    // different directory.
+    const publish = runInstaller(['--mode', 'bootstrap', '--repo', repo], {
+      cwd: box.root, env: competingEnv, timeout: OVERLAP_COMPETING_DEADLINE_MS,
+    });
+    assertInstallerSuccess(publish, 'revision-2 publish while the reader is stage-paused');
+    assertBootstrapCacheGeneration(box, 2, 'publish while the reader is stage-paused');
+
+    try { child.send({ event: 'resume' }); } catch { /* channel already closed */ }
+    reader = await withTimeout(child.done, 60_000, 'cache reader install');
+  } finally {
+    // Every path waits for the reader (or bounds the wait) and guarantees no
+    // process outlives this test: TERM first, bounded KILL after that.
+    await stopChild(child);
   }
 
-  // 1) The competing refresh must lose the bootstrap lock. In a failing run
-  // this message also carries both sides' output: a refresh that succeeded
-  // concurrently (race observed) and whatever mixed bytes the reader
-  // produced.
-  assert.notEqual(
-    refresh.status, 0,
-    `competing refresh must fail on the busy bootstrap lock while the reader holds it.\n`
-      + `--- competing refresh ---\n${diagnostics(refresh)}\n--- reader ---\n${diagnostics(reader)}`,
-  );
-  assert.match(
-    `${refresh.stdout}${refresh.stderr}`, /Another install may be running/u,
-    `competing refresh must report the busy lock\n${diagnostics(refresh)}`,
-  );
-  assertBootstrapCacheGeneration(box, 1, 'failed competing refresh must leave the cache at revision 1');
-
-  // 2) The reader receives exactly one coherent generation: revision 1.
+  // 3) The reader receives exactly one coherent generation: revision 1,
+  // even though revision 2 was published while it was stage-paused.
   assert.ok(!reader.error, `cache reader must run to completion\n${diagnostics(reader)}`);
   assert.equal(reader.status, 0, `cache reader must succeed\n${diagnostics(reader)}`);
   assert.match(
@@ -808,16 +871,11 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
   }
   assertReceipts(skillsDest, SKILL_IDS);
 
-  // 3) Once the reader is done, the refresh can publish revision 2.
-  const retry = await runInstallerAsync(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
-  assertInstallerSuccess(retry, 'retry bootstrap after the reader finished');
-  assertBootstrapCacheGeneration(box, 2, 'retry bootstrap');
-
   // 4) A second, isolated project cache install receives coherent revision 2.
   const project2 = path.join(box.root, 'project2');
   mkdirSync(project2, { recursive: true });
   seedProject(project2);
-  const second = await runInstallerAsync(['--mode', 'local', '--source', 'cache', '--project', project2], {
+  const second = runInstaller(['--mode', 'local', '--source', 'cache', '--project', project2], {
     cwd: box.root, env: box.env,
   });
   assertInstallerSuccess(second, 'second cache install');
