@@ -193,20 +193,24 @@ const anomalies = [];
 
 // File-identity guard: voicePaths has computed the FINAL relative paths (its
 // project-path protection has run, so stat below is safe). Two allocated voice
-// outputs that name one file — by portable name (Unicode NFC + case fold, so
-// NFC/NFD accents or Intro/intro match) or by inode when both already exist as
-// one regular file (a hard link) — would overwrite each other and be paid for
-// twice. ids may differ (a suffix chosen to protect existing content can meet a
-// literal id), so the FINAL outputs are what is checked. Refuses portably even
-// when the two names happen to be separate files on this machine (e.g. case on
-// Linux), so projects stay reusable cross-platform. Voices only.
-function assertDistinctVoiceOutputs(paths, projectDir, lines) {
+// outputs that name one file — by portable name or by inode when both already
+// exist as one regular file (a hard link) — would overwrite each other and be
+// paid for twice. It iterates the allocation map itself: a blank line shares no
+// allocation, so a blank line merely reusing a spoken line's id cannot double
+// count that one real file. ids may differ (a suffix chosen to protect existing
+// content can meet a literal id), so the FINAL outputs are what is checked. The
+// portable key is NFC → Unicode uppercase → lowercase → NFC: plain String
+// methods only, no external case-fold dependency — and it intentionally refuses
+// portable aliases (Intro/intro, NFC/NFD accents, final-sigma ς vs medial σ,
+// which uppercasing folds together), so a project stays reusable on case-
+// insensitive or normalization-insensitive disks even when the two names are
+// separate files on this machine (e.g. case on Linux). Nothing is rewritten and
+// no id changes: the guard only refuses. Inode identity uses bigint stats so
+// dev/ino compare exactly. Voices only.
+function assertDistinctVoiceOutputs(paths, projectDir) {
   const byPortable = new Map();
-  for (const line of lines) {
-    const id = String(line.id);
-    const rel = paths.get(id);
-    if (!rel) continue; // a line with no allocated voice file (blank, no recording)
-    const key = rel.normalize("NFC").toLowerCase().normalize("NFC");
+  for (const [id, rel] of paths) {
+    const key = rel.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
     const prev = byPortable.get(key);
     if (prev)
       die(
@@ -220,7 +224,7 @@ function assertDistinctVoiceOutputs(paths, projectDir, lines) {
   for (const { id, rel } of byPortable.values()) {
     let stat;
     try {
-      stat = statSync(join(projectDir, rel), { throwIfNoEntry: false });
+      stat = statSync(join(projectDir, rel), { bigint: true, throwIfNoEntry: false });
     } catch {
       stat = null;
     }
@@ -271,7 +275,7 @@ if (only.has("tts") && lines.length) {
   }
   // After allocation and its project-path protection, before provider selection,
   // the recordings map or any write: no two voice outputs may be one file.
-  assertDistinctVoiceOutputs(paths, hyperframesDir, lines);
+  assertDistinctVoiceOutputs(paths, hyperframesDir);
   const recordings = new Map();
   try {
     for (const line of lines.filter((l) => l.audio))

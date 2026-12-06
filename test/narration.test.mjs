@@ -956,6 +956,53 @@ test('entry: text after -- is spoken verbatim — no --project shadow, no duplic
   );
 });
 
+test('entry: a blank line reusing a spoken line’s id is not a false collision — one mocked speech', () => {
+  // The blank line shares the id but has no allocated voice file: the guard
+  // iterates the allocation map, so only the one real output is counted and the
+  // spoken line still reaches the mocked provider exactly once.
+  const dir = makeFixture('blank-shared-id', {
+    request: {
+      lines: [
+        { id: 'a', text: '' },
+        { id: 'a', text: 'Spoken line with the shared id.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-blank-shared-id.jsonl');
+  const res = runScript(AUDIO, [...audioArgv(dir), '--provider=heygen'], {
+    cwd: dir,
+    env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  const t = readTrace(trace);
+  const f = fetchesOf(t);
+  assert.doesNotMatch(res.stderr, /voice output collision/, `no false rejection\n${diag(res)}`);
+  assert.notEqual(res.status, 0, `the mocked 500 must fail the engine\n${diag(res)}`);
+  assert.match(`${res.stdout}${res.stderr}`, /mocked provider error/, diag(res));
+  assert.equal(f.length, 1, `exactly one mocked speech POST\n${traceDump(t)}`);
+  assert.match(f[0].url, /\/v3\/voices\/speech$/, traceDump(t));
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+test('entry: final-sigma and medial-sigma outputs are refused before any dispatch', () => {
+  // Distinct ids (U+03C2 final ς vs U+03C3 medial σ): lowercasing keeps them
+  // apart, but Unicode uppercasing folds both to Σ — the conservative portable
+  // key must collide them so the outputs are refused with zero dispatch.
+  const dir = makeFixture('sigma-collision', {
+    request: {
+      lines: [
+        { id: 'line' + String.fromCharCode(0x3c2), text: 'Final sigma line.' },
+        { id: 'line' + String.fromCharCode(0x3c3), text: 'Medial sigma line.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-sigma-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `ς/σ-colliding outputs must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.equal(readTrace(trace).length, 0, `zero dispatch before refusal\n${traceDump(readTrace(trace))}`);
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
 // ---------------------------------------------------------------------------
 // Cleanup: move the disposable fixture root to the Trash (never rm); retained
 // if the helper is unavailable, like the installer suite does.
