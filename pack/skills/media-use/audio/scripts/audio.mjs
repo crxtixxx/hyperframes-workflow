@@ -40,7 +40,7 @@
 // the generate path it is spawned detached (bgm_pending:true) — run wait-bgm.mjs
 // before assembling.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -94,8 +94,15 @@ const OPTIONS = {
   style: { type: "string" },
 };
 let values;
+let tokens;
 try {
-  ({ values } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false }));
+  ({ values, tokens } = parseArgs({
+    args: argv,
+    options: OPTIONS,
+    strict: true,
+    allowPositionals: false,
+    tokens: true,
+  }));
 } catch (error) {
   // A bare or ambiguous --provider keeps the fixture-facing wording: it is a
   // selection mistake, never a request to fall back to request.provider (DA-015).
@@ -104,10 +111,12 @@ try {
   die(error.message);
 }
 
-// Safety-critical selections: exactly one occurrence and never an empty value —
-// two conflicting --provider/--hyperframes values must not silently pick one,
-// and `--hyperframes=` must not resolve to the current directory by accident.
-const occurrences = (name) => argv.filter((t) => t === `--${name}` || t.startsWith(`--${name}=`)).length;
+// Safety-critical selections: exactly one OPTION token and never an empty value —
+// two conflicting --provider/--hyperframes values must not silently pick one, and
+// `--hyperframes=` must not resolve to the current directory by accident. Counted
+// from parseArgs tokens (kind 'option'), not raw argv, so nothing after a `--`
+// terminator can be mistaken for a second selection.
+const occurrences = (name) => tokens.filter((t) => t.kind === "option" && t.name === name).length;
 for (const [name, hint] of [
   ["provider", "auto | heygen | elevenlabs | kokoro | gemini"],
   ["hyperframes", "the selected project directory"],
@@ -182,6 +191,52 @@ try {
 const prev = audioMeta.value;
 const anomalies = [];
 
+// File-identity guard: voicePaths has computed the FINAL relative paths (its
+// project-path protection has run, so stat below is safe). Two allocated voice
+// outputs that name one file — by portable name (Unicode NFC + case fold, so
+// NFC/NFD accents or Intro/intro match) or by inode when both already exist as
+// one regular file (a hard link) — would overwrite each other and be paid for
+// twice. ids may differ (a suffix chosen to protect existing content can meet a
+// literal id), so the FINAL outputs are what is checked. Refuses portably even
+// when the two names happen to be separate files on this machine (e.g. case on
+// Linux), so projects stay reusable cross-platform. Voices only.
+function assertDistinctVoiceOutputs(paths, projectDir, lines) {
+  const byPortable = new Map();
+  for (const line of lines) {
+    const id = String(line.id);
+    const rel = paths.get(id);
+    if (!rel) continue; // a line with no allocated voice file (blank, no recording)
+    const key = rel.normalize("NFC").toLowerCase().normalize("NFC");
+    const prev = byPortable.get(key);
+    if (prev)
+      die(
+        `voice output collision: line ${JSON.stringify(prev.id)} → ${prev.rel} and ` +
+          `line ${JSON.stringify(id)} → ${rel} land on the same file on a case-insensitive ` +
+          `or Unicode-normalizing disk — change the line ids so the outputs are distinct everywhere`,
+      );
+    byPortable.set(key, { id, rel });
+  }
+  const byInode = new Map();
+  for (const { id, rel } of byPortable.values()) {
+    let stat;
+    try {
+      stat = statSync(join(projectDir, rel), { throwIfNoEntry: false });
+    } catch {
+      stat = null;
+    }
+    if (!stat?.isFile()) continue; // not yet written, or not a regular file
+    const inode = `${stat.dev}:${stat.ino}`;
+    const prev = byInode.get(inode);
+    if (prev)
+      die(
+        `voice output collision: line ${JSON.stringify(prev.id)} → ${prev.rel} and ` +
+          `line ${JSON.stringify(id)} → ${rel} are the same file on disk (hard link) — ` +
+          `change the line ids so each line owns its own output`,
+      );
+    byInode.set(inode, { id, rel });
+  }
+}
+
 // ── TTS ───────────────────────────────────────────────────────────────────────
 let voices = prev.voices ?? [];
 let ttsProvider = prev.tts_provider ?? null;
@@ -209,9 +264,16 @@ if (only.has("tts") && lines.length) {
   }
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
-  const recordings = new Map();
   try {
     paths = voicePaths(hyperframesDir, lines, anomalies);
+  } catch (e) {
+    die(e.message);
+  }
+  // After allocation and its project-path protection, before provider selection,
+  // the recordings map or any write: no two voice outputs may be one file.
+  assertDistinctVoiceOutputs(paths, hyperframesDir, lines);
+  const recordings = new Map();
+  try {
     for (const line of lines.filter((l) => l.audio))
       recordings.set(String(line.id), recordingSource(hyperframesDir, line.audio));
   } catch (e) {

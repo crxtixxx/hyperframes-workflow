@@ -38,13 +38,14 @@
 import assert from 'node:assert/strict';
 import cp, { spawnSync } from 'node:child_process';
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync,
+  appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { recordInPlace } from '../pack/skills/media-use/scripts/lib/manifest.mjs';
 
 const REPO_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const SCRIPTS = path.join(REPO_ROOT, 'pack/skills/media-use/audio/scripts');
@@ -113,7 +114,15 @@ const record = (entry) => {
 const mode = process.env.NARRATION_FETCH_MODE || "error";
 const catalog = { data: [{ voice_id: "mock-fr-voice", name: "MockFr", language: "French" }] };
 globalThis.fetch = async (url, opts = {}) => {
-  record({ type: "fetch", method: opts.method || "GET", url: String(url), headers: opts.headers || {} });
+  record({
+    type: 'fetch',
+    method: opts.method || 'GET',
+    url: String(url),
+    headers: opts.headers || {},
+    // Request body when present (speech POSTs), so a test can prove WHICH text
+    // reached the provider. Absent → dropped from the JSON line.
+    body: typeof opts.body === 'string' ? opts.body : undefined,
+  });
   if (mode === "catalog-ok" && /\/voices\?/.test(String(url))) {
     // Test-only credential rotation: replace the saved session with a different
     // one exactly at the catalog call, so any mid-route re-resolve shows up as
@@ -798,6 +807,153 @@ test('entry: duplicate normalized line ids refuse before any traffic', () => {
     'no voice file may be written for duplicate ids',
   );
   assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+// ---------------------------------------------------------------------------
+// File identity (review follow-up): two voice outputs must never be one file.
+// Portable-name collisions (case, Unicode NFC/NFD) and outputs that are one
+// inode are refused even when ids differ — portably, before provider selection
+// or any write, so projects stay reusable across case-sensitive/insensitive
+// and NFC/NFD disks.
+// ---------------------------------------------------------------------------
+
+test('entry: case-distinct line ids that share one voice file are refused before traffic', () => {
+  // On a case-insensitive disk Intro.wav and intro.wav are one file; the refusal
+  // is by portable key, so Linux (where they are separate today) refuses too.
+  const dir = makeFixture('case-collision', {
+    request: {
+      lines: [
+        { id: 'Intro', text: 'First intro line.' },
+        { id: 'intro', text: 'Second intro line.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-case-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `case-colliding outputs must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.match(res.stderr, /line "Intro"/, `the colliding id must be named\n${diag(res)}`);
+  assert.match(res.stderr, /line "intro"/, `the colliding id must be named\n${diag(res)}`);
+  assert.equal(readTrace(trace).length, 0, `no route may run\n${traceDump(readTrace(trace))}`);
+  assert.ok(!existsSync(path.join(dir, 'assets/voice/Intro.wav')), 'no voice file may be written');
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+test('entry: Unicode NFC/NFD line ids that share one voice file are refused before traffic', () => {
+  const dir = makeFixture('unicode-collision', {
+    request: {
+      lines: [
+        // ASCII-built ids so the two byte sequences cannot be normalized away in
+        // this source: NFC (precomposed e-acute) and NFD (e + combining acute) —
+        // one grapheme, two sequences: the exact-id check passes, the
+        // file-identity guard must catch them.
+        { id: 'caf' + String.fromCharCode(0xe9), text: 'Première ligne.' },
+        { id: 'cafe' + String.fromCharCode(0x301), text: 'Deuxième ligne.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-unicode-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `NFC/NFD-colliding outputs must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.match(res.stderr, /Unicode-normalizing disk/, diag(res));
+  assert.equal(readTrace(trace).length, 0, `no route may run\n${traceDump(readTrace(trace))}`);
+  const nfcWav = path.join(dir, 'assets/voice', `caf${String.fromCharCode(0xe9)}.wav`);
+  const nfdWav = path.join(dir, 'assets/voice', `cafe${String.fromCharCode(0x301)}.wav`);
+  assert.ok(!existsSync(nfcWav), 'no NFC voice file may be written');
+  assert.ok(!existsSync(nfdWav), 'no NFD voice file may be written');
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+test('entry: a suffix protecting existing content meeting a literal id is refused before traffic', () => {
+  // A personal assets/voice/Intro.wav forces the allocator to protect it with the
+  // suffixed Intro-2.wav — which meets the literal id intro-2 on any disk that
+  // folds case, so the FINAL outputs (not the ids) must be compared.
+  const dir = makeFixture('suffix-collision', {
+    request: {
+      lines: [
+        { id: 'Intro', text: 'Personal intro file line.' },
+        { id: 'intro-2', text: 'Literal intro-2 line.' },
+      ],
+    },
+  });
+  mkdirSync(path.join(dir, 'assets', 'voice'), { recursive: true });
+  writeFileSync(path.join(dir, 'assets', 'voice', 'Intro.wav'), Buffer.from('personal-wav-bytes'));
+  const trace = path.join(TEMP_ROOT, 'trace-suffix-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `suffixed-alias collision must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.match(res.stderr, /Intro-2\.wav/, `the suffixed alias must be named\n${diag(res)}`);
+  assert.match(res.stderr, /intro-2\.wav/, `the literal id's output must be named\n${diag(res)}`);
+  assert.equal(readTrace(trace).length, 0, `no route may run\n${traceDump(readTrace(trace))}`);
+  assert.equal(
+    readFileSync(path.join(dir, 'assets/voice/Intro.wav'), 'utf8'),
+    'personal-wav-bytes',
+    'the personal file the suffix protected must stay untouched',
+  );
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+test('entry: two allocated voice outputs that are one hard-linked file are refused before traffic', () => {
+  // Distinct names, distinct ids — one inode. Writing both would charge twice and
+  // clobber one file through the link. The outputs exist and are recorded as
+  // engine-made, so the allocator keeps them instead of suffixing them apart.
+  const dir = makeFixture('hardlink-collision', {
+    request: {
+      lines: [
+        { id: 'one', text: 'First hard-linked line.' },
+        { id: 'two', text: 'Second hard-linked line.' },
+      ],
+    },
+  });
+  mkdirSync(path.join(dir, 'assets', 'voice'), { recursive: true });
+  writeFileSync(path.join(dir, 'assets/voice/one.wav'), Buffer.from('shared-bytes'));
+  linkSync(path.join(dir, 'assets/voice/one.wav'), path.join(dir, 'assets/voice/two.wav'));
+  for (const p of ['assets/voice/one.wav', 'assets/voice/two.wav']) {
+    recordInPlace(dir, {
+      type: 'voice', path: p, source: 'generated', description: 'fixture', provenance: { provider: 'fixture' },
+    });
+  }
+  const trace = path.join(TEMP_ROOT, 'trace-hardlink-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `hard-linked outputs must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.match(res.stderr, /hard link/, diag(res));
+  assert.match(res.stderr, /line "one"/, `the colliding id must be named\n${diag(res)}`);
+  assert.match(res.stderr, /line "two"/, `the colliding id must be named\n${diag(res)}`);
+  assert.equal(readTrace(trace).length, 0, `no route may run\n${traceDump(readTrace(trace))}`);
+  assert.equal(readFileSync(path.join(dir, 'assets/voice/one.wav'), 'utf8'), 'shared-bytes', 'the linked file must stay untouched');
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
+test('entry: text after -- is spoken verbatim — no --project shadow, no duplicate guard', () => {
+  // The selected project is UNCAPped while the caller's cwd holds a cap: only the
+  // real --project may decide the config. The literal '--project=spoken-text'
+  // after the `--` terminator is positional text (spoken as-is), never a second
+  // --project selection — and the caller's cap must not shadow the selected one.
+  const project = makeFixture('dashdash-project');
+  const caller = path.join(TEMP_ROOT, 'caller-dashdash');
+  mkdirSync(path.join(caller, '.hyperframes'), { recursive: true });
+  writeFileSync(path.join(caller, '.hyperframes', 'credit-limit.json'), '{"credits":0}\n');
+  const trace = path.join(TEMP_ROOT, 'trace-dashdash.jsonl');
+  const res = runScript(HEYGEN_TTS, ['--project', project, '--', '--project=spoken-text'], {
+    cwd: caller,
+    env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  const t = readTrace(trace);
+  const f = fetchesOf(t);
+  const out = `${res.stdout}${res.stderr}`;
+  assert.notEqual(res.status, 0, `the mocked 500 must fail the CLI\n${diag(res)}`);
+  assert.match(out, /mocked provider error/, `speech must be reached\n${diag(res)}`);
+  assert.doesNotMatch(out, /credit limit|cannot be priced/i, `the caller's cap must not apply\n${diag(res)}`);
+  assert.doesNotMatch(out, /may be given only once/, `text after -- must not trip the duplicate guard\n${diag(res)}`);
+  assert.equal(f.length, 1, `exactly the speech POST\n${traceDump(t)}`);
+  assert.match(f[0].url, /\/v3\/voices\/speech$/, traceDump(t));
+  assert.equal(f[0].method, 'POST', traceDump(t));
+  assert.ok(
+    typeof f[0].body === 'string' && f[0].body.includes('"text":"--project=spoken-text"'),
+    `the literal after -- must be the spoken text\n${traceDump(t)}`,
+  );
 });
 
 // ---------------------------------------------------------------------------

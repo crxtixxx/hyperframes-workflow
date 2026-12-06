@@ -52,12 +52,14 @@ const OPTIONS = {
 };
 let values;
 let positionals;
+let tokens;
 try {
-  ({ values, positionals } = parseArgs({
+  ({ values, positionals, tokens } = parseArgs({
     args: argv,
     options: OPTIONS,
     strict: true,
     allowPositionals: true,
+    tokens: true,
   }));
 } catch (error) {
   // A missing --project value keeps the standalone wording used by its validation.
@@ -65,9 +67,12 @@ try {
     die("--project needs an existing directory");
   die(error.message);
 }
-// --project is safety-critical: exactly one occurrence, never an empty value — a
-// second or empty project would silently select the wrong cap/environment.
-const projectCount = argv.filter((t) => t === "--project" || t.startsWith("--project=")).length;
+// --project is safety-critical: exactly one OPTION token, never an empty value —
+// a second or empty project would silently select the wrong cap/environment.
+// Counted from parseArgs tokens (kind 'option'), not raw argv: text after the `--`
+// terminator stays spoken text (e.g. a literal '--project=…' word) and can never
+// be mistaken for a duplicate selection.
+const projectCount = tokens.filter((t) => t.kind === "option" && t.name === "project").length;
 if (projectCount > 1)
   die(`--project may be given only once (got ${projectCount}) — conflicting selections`);
 if (Object.hasOwn(values, "project") && values.project === "")
