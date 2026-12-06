@@ -28,6 +28,12 @@
 // rejected, explicit auto goes local, strict auth surfaces an expired session
 // and rejects project-origin gateway keys. The explicit-provider validation,
 // header pass-through and default-fallback guards pass both before and after.
+//
+// DA-015 review updates (red on baseline 6e16522 until the production fix
+// lands): the explicit-remote failure smoke requires a nonzero exit that
+// surfaces the provider reason when all attempted narration lines fail, and the
+// invalid request.provider table (''/false/0) requires an error instead of a
+// nullish fallback to Kokoro. The OAuth rotation test is green on the baseline.
 
 import assert from 'node:assert/strict';
 import cp, { spawnSync } from 'node:child_process';
@@ -83,6 +89,11 @@ writeFileSync(
 mkdirSync(path.join(CFG_UNREADABLE, 'credentials'));
 // A stored API key (not an OAuth session).
 writeFileSync(path.join(CFG_STORED, 'credentials'), JSON.stringify({ api_key: 'stored-api-key' }));
+// Two synthetic saved logins the resolver accepts (same client/endpoint, expiry
+// far in the future) but with different tokens, so a credential replaced
+// mid-route is visible as an Authorization swap on the next request.
+const OAUTH_VALID = { ...OAUTH_BASE, access_token: 'synthetic-token-original', expires_at: '2099-01-01T00:00:00.000Z' };
+const OAUTH_ROTATED = { ...OAUTH_VALID, access_token: 'synthetic-token-rotated' };
 
 // The --import preload: a fetch sentinel plus mocked spawn/spawnSync, all
 // recorded into NARRATION_TRACE inside the fixture. String.raw keeps the
@@ -104,6 +115,16 @@ const catalog = { data: [{ voice_id: "mock-fr-voice", name: "MockFr", language: 
 globalThis.fetch = async (url, opts = {}) => {
   record({ type: "fetch", method: opts.method || "GET", url: String(url), headers: opts.headers || {} });
   if (mode === "catalog-ok" && /\/voices\?/.test(String(url))) {
+    // Test-only credential rotation: replace the saved session with a different
+    // one exactly at the catalog call, so any mid-route re-resolve shows up as
+    // an auth token swap on the speech request. The path is an explicit fixture
+    // path handed by the test — nothing else is ever written.
+    const rotatePath = process.env.NARRATION_ROTATE_CREDENTIALS_PATH;
+    const rotateBody = process.env.NARRATION_ROTATE_CREDENTIALS;
+    if (rotatePath && rotateBody) {
+      writeFileSync(rotatePath, rotateBody);
+      record({ type: "rotate", path: rotatePath });
+    }
     return new Response(JSON.stringify(catalog), { status: 200, headers: { "content-type": "application/json" } });
   }
   // Every other request fails like a provider error: no audio bytes, so no media download.
@@ -334,7 +355,7 @@ test('entry: a bare --provider is rejected instead of falling back to request.pr
   assert.equal(readTrace(trace2).length, 0, `nothing may run for a bare --provider\n${traceDump(readTrace(trace2))}`);
 });
 
-test('entry: explicit HeyGen — one mocked speech request with the expected headers, no media download', () => {
+test('entry: explicit HeyGen — one mocked speech request fails the engine (no media download, no fallback)', () => {
   const dir = makeFixture('explicit-heygen');
   const trace = path.join(TEMP_ROOT, 'trace-explicit-heygen.jsonl');
   const res = runScript(AUDIO, [...audioArgv(dir), '--provider', 'heygen'], {
@@ -343,7 +364,11 @@ test('entry: explicit HeyGen — one mocked speech request with the expected hea
   });
   const t = readTrace(trace);
   const f = fetchesOf(t);
-  assert.equal(res.status, 0, diag(res));
+  // Healthy authorization, but the mocked provider answers every speech request
+  // with a 500/refusal: when all attempted narration lines fail, the engine must
+  // exit nonzero and surface the provider's reason — never report success.
+  assert.notEqual(res.status, 0, `all narration lines failed, the engine must exit nonzero\n${diag(res)}`);
+  assert.match(`${res.stdout}${res.stderr}`, /mocked provider error/, `the provider reason must surface\n${diag(res)}`);
   assert.match(res.stderr, /· tts: heygen/, diag(res));
   // The mocked 500 surfaces as a named line failure — the route itself was taken.
   // (The engine prints anomalies with console.log, i.e. stdout.)
@@ -356,33 +381,104 @@ test('entry: explicit HeyGen — one mocked speech request with the expected hea
   assert.equal(f[0].headers['X-HeyGen-Source'], undefined, 'API-key traffic is not OAuth-tagged');
   assert.equal(f[0].headers['Authorization'], undefined, 'API-key traffic carries no Bearer token');
   assert.ok(!t.some((e) => e.type === 'spawn'), `no other route may run\n${traceDump(t)}`);
-  assert.equal(readMeta(dir).tts_provider, 'heygen', diag(res));
+  // No audio_meta.json success record is expected here: with every attempted line
+  // failed the engine exits before writing meta ("no remote narration line
+  // succeeded"). Route evidence is the · tts: heygen marker plus the single
+  // speech request above.
 });
 
-test('entry: explicit HeyGen non-English voice — catalog and speech carry the same resolved headers', () => {
-  const dir = makeFixture('heygen-catalog', { request: { lang: 'fr', ...DEFAULT_REQUEST } });
-  const trace = path.join(TEMP_ROOT, 'trace-heygen-catalog.jsonl');
-  const res = runScript(AUDIO, [...audioArgv(dir), '--provider', 'heygen'], {
-    cwd: dir,
-    env: childEnv({ trace, fetchMode: 'catalog-ok', extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
-  });
-  const t = readTrace(trace);
-  const f = fetchesOf(t);
-  assert.equal(res.status, 0, diag(res));
-  assert.match(res.stderr, /· tts: heygen/, diag(res));
-  assert.equal(f.length, 2, `one catalog request + one speech request\n${traceDump(t)}`);
-  assert.match(f[0].url, /\/v3\/voices\?/, `catalog endpoint\n${traceDump(t)}`);
-  assert.equal(f[0].method, 'GET', traceDump(t));
-  assert.match(f[1].url, /\/v3\/voices\/speech$/, `speech endpoint\n${traceDump(t)}`);
-  assert.equal(f[1].method, 'POST', traceDump(t));
-  // The single resolved header set must reach both the catalog and the speech call.
-  const authOf = (entry) => ({
-    'X-Api-Key': entry.headers['X-Api-Key'],
-    'X-HeyGen-Client-Source': entry.headers['X-HeyGen-Client-Source'],
-  });
-  assert.deepEqual(authOf(f[0]), authOf(f[1]), `same resolved headers on catalog and speech\n${traceDump(t)}`);
-  assert.equal(f[0].headers['X-Api-Key'], 'dummy-heygen-key', traceDump(t));
-  assert.ok(!t.some((e) => e.type === 'spawn'), `no other route may run\n${traceDump(t)}`);
+test('entry: explicit invalid request.provider values fail before any route runs', () => {
+  // Compact table: a present-but-invalid explicit provider must be an error, not
+  // a nullish fallback to Kokoro — no remote call, no local route, nonzero exit.
+  const cases = ['', false, 0];
+  for (const [i, bad] of cases.entries()) {
+    const dir = makeFixture(`invalid-provider-${i}`, { request: { provider: bad, ...DEFAULT_REQUEST } });
+    const trace = path.join(TEMP_ROOT, `trace-invalid-provider-${i}.jsonl`);
+    const res = runScript(AUDIO, audioArgv(dir), {
+      cwd: dir,
+      env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+    });
+    const t = readTrace(trace);
+    assert.notEqual(
+      res.status, 0,
+      `request.provider ${JSON.stringify(bad)} must fail, not fall back\n${diag(res)}`,
+    );
+    assert.match(res.stderr, /invalid provider/, `request.provider ${JSON.stringify(bad)}\n${diag(res)}`);
+    assert.equal(
+      t.length, 0,
+      `request.provider ${JSON.stringify(bad)}: no remote or Kokoro execution\n${traceDump(t)}`,
+    );
+  }
+});
+
+test('entry: credentials replaced during the catalog — both entrypoints keep the original auth on catalog and speech', () => {
+  // Each entrypoint is driven non-English with no explicit voice, so it must GET
+  // the catalog and then POST speech. The preload swaps the saved session for a
+  // different valid one exactly at the catalog GET: both calls must still carry
+  // the session the entrypoint resolved up front (plus the cli-source tag), and
+  // no other route may run.
+  const entrypoints = [
+    {
+      name: 'audio',
+      fixture: { request: { lang: 'fr', ...DEFAULT_REQUEST } },
+      script: AUDIO,
+      argv: (dir) => [...audioArgv(dir), '--provider', 'heygen'],
+    },
+    {
+      name: 'heygen-tts',
+      fixture: {},
+      script: HEYGEN_TTS,
+      argv: (dir) => ['Bonjour', '-o', path.join(dir, 'fr.wav'), '--lang', 'fr'],
+    },
+  ];
+  for (const ep of entrypoints) {
+    const dir = makeFixture(`rotate-${ep.name}`, ep.fixture);
+    // A fresh fixture credential path per run, so the test-only write stays
+    // isolated and each entrypoint starts from the original saved session.
+    const configDir = mkdtempSync(path.join(TEMP_ROOT, 'cfg-rotate-'));
+    writeFileSync(path.join(configDir, 'credentials'), JSON.stringify({ oauth: OAUTH_VALID }));
+    const rotatePath = path.join(configDir, 'credentials');
+    const trace = path.join(TEMP_ROOT, `trace-rotate-${ep.name}.jsonl`);
+    const res = runScript(ep.script, ep.argv(dir), {
+      cwd: dir,
+      env: childEnv({
+        trace,
+        fetchMode: 'catalog-ok',
+        configDir,
+        extra: {
+          NARRATION_ROTATE_CREDENTIALS: JSON.stringify({ oauth: OAUTH_ROTATED }),
+          NARRATION_ROTATE_CREDENTIALS_PATH: rotatePath,
+        },
+      }),
+    });
+    const t = readTrace(trace);
+    const f = fetchesOf(t);
+    assert.ok(
+      t.some((e) => e.type === 'rotate' && e.path === rotatePath),
+      `${ep.name}: the saved session must be replaced during the catalog GET\n${traceDump(t)}`,
+    );
+    assert.equal(
+      f.length, 2,
+      `${ep.name}: one catalog request + one speech request\n${diag(res)}\n${traceDump(t)}`,
+    );
+    assert.match(f[0].url, /\/v3\/voices\?/, `${ep.name}: catalog endpoint\n${traceDump(t)}`);
+    assert.equal(f[0].method, 'GET', traceDump(t));
+    assert.match(f[1].url, /\/v3\/voices\/speech$/, `${ep.name}: speech endpoint\n${traceDump(t)}`);
+    assert.equal(f[1].method, 'POST', traceDump(t));
+    for (const [i, entry] of f.entries()) {
+      const where = `${ep.name}: call ${i + 1}`;
+      // The ORIGINAL session on both — a mid-route re-resolve would answer with
+      // the rotated token instead.
+      assert.equal(
+        entry.headers['Authorization'], `Bearer ${OAUTH_VALID.access_token}`,
+        `${where} must keep the original auth after the rotation\n${traceDump(t)}`,
+      );
+      assert.equal(entry.headers['X-HeyGen-Source'], 'cli', `${where}: OAuth cli-source tag\n${traceDump(t)}`);
+      assert.equal(entry.headers['X-HeyGen-Client-Source'], 'media-use', `${where}\n${traceDump(t)}`);
+      assert.equal(entry.headers['X-Api-Key'], undefined, `${where}: OAuth traffic carries no API key`);
+    }
+    assert.ok(!t.some((e) => e.type === 'spawn'), `${ep.name}: no other route may run\n${traceDump(t)}`);
+  }
 });
 
 test('entry: expired OAuth + shell API key — strict TTS surfaces the expiry and makes no fetch', () => {
@@ -445,13 +541,15 @@ const importTts = () => import(pathToFileURL(TTS_LIB).href);
 const importHeygen = () => import(pathToFileURL(HEYGEN_LIB).href);
 
 // Env keys every module test scrubs first so ambient shell credentials (or the
-// real ~/.hyperframes) can never leak into an assertion.
+// real ~/.hyperframes) can never leak into an assertion. HYPERFRAMES_OAUTH_*_*
+// are the resolver's expected client/endpoint overrides: left set, ambient
+// config could rewrite which saved session the mocks are judged against.
 const ENV_KEYS = [
   'HEYGEN_API_KEY', 'HYPERFRAMES_API_KEY', 'HEYGEN_ACCESS_TOKEN', 'HEYGEN_API_BASE',
   'HEYGEN_ALLOW_HTTP', 'ELEVENLABS_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
   'GOOGLE_APPLICATION_CREDENTIALS', 'GCS_CREDS', 'HYPERFRAMES_CONFIG_DIR', 'HYPERFRAMES_ENV',
   'HYPERFRAMES_PROJECT_ENV_ORIGINS', 'HYPERFRAMES_PROJECT_ENV_YIELDED', 'HYPERFRAMES_PYTHON',
-  'HYPERFRAMES_CLI_ENTRY',
+  'HYPERFRAMES_CLI_ENTRY', 'HYPERFRAMES_OAUTH_CLIENT_ID', 'HYPERFRAMES_OAUTH_TOKEN_URL',
 ];
 
 async function withEnv(overrides, fn) {
@@ -579,6 +677,127 @@ test('policy: strict headers permit an API key when it is the only credential', 
     const { heygenAuthHeaders } = await importHeygen();
     assert.equal(heygenAuthHeaders({ allowApiKeyFallback: false })['X-Api-Key'], 'stored-api-key');
   });
+});
+
+// ---------------------------------------------------------------------------
+// CLI surface (followup audit): equals syntax and duplicate/unknown safety flags.
+// On the pre-followup parser --provider=kokoro / --project=... / --hyperframes=...
+// were invisible to indexOf-based flag extraction, so a paid request.provider or
+// the caller's own cwd silently won; unknown options were skipped wholesale.
+// ---------------------------------------------------------------------------
+
+test('entry: CLI --provider=kokoro (equals) overrides a paid request.provider and stays local', () => {
+  // The request explicitly asks for the paid provider and every remote key is set,
+  // but the equals-syntax CLI selection must win and keep the run local.
+  const dir = makeFixture('equals-provider', { request: { provider: 'heygen', ...DEFAULT_REQUEST } });
+  const trace = path.join(TEMP_ROOT, 'trace-equals-provider.jsonl');
+  const res = runScript(AUDIO, [...audioArgv(dir), '--provider=kokoro'], {
+    cwd: dir,
+    env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  const t = readTrace(trace);
+  assert.equal(res.status, 0, diag(res));
+  assert.match(res.stderr, /· tts: kokoro/, diag(res));
+  assert.equal(fetchesOf(t).length, 0, `equals --provider=kokoro must stay local\n${traceDump(t)}`);
+  assert.ok(routeSeen(t), `Kokoro CLI route expected\n${traceDump(t)}`);
+  assert.equal(readMeta(dir).tts_provider, 'kokoro', diag(res));
+});
+
+test('entry: equals --hyperframes=<capped project> from another cwd refuses with zero traffic', () => {
+  const dir = makeFixture('equals-cap', { request: { lang: 'fr', ...DEFAULT_REQUEST } });
+  mkdirSync(path.join(dir, '.hyperframes'), { recursive: true });
+  writeFileSync(path.join(dir, '.hyperframes', 'credit-limit.json'), '{"credits":0}\n');
+  const caller = path.join(TEMP_ROOT, 'caller-equals-cap');
+  mkdirSync(caller, { recursive: true });
+  const trace = path.join(TEMP_ROOT, 'trace-equals-cap.jsonl');
+  // Non-English so an unenforced cap would show its first dispatch as the catalog
+  // GET; a missing request (wrong project picked instead) can never match below.
+  const res = runScript(AUDIO, [`--hyperframes=${dir}`, '--provider=heygen', '--only', 'tts'], {
+    cwd: caller,
+    env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  const t = readTrace(trace);
+  assert.notEqual(res.status, 0, `a capped project must refuse\n${diag(res)}`);
+  assert.match(`${res.stdout}${res.stderr}`, /credit limit|cannot be priced/i, diag(res));
+  assert.equal(t.length, 0, `zero traffic under the selected cap\n${traceDump(t)}`);
+});
+
+test('entry: equals --project=<capped project> from another cwd refuses with zero traffic', () => {
+  const dir = makeFixture('equals-standalone-cap');
+  mkdirSync(path.join(dir, '.hyperframes'), { recursive: true });
+  writeFileSync(path.join(dir, '.hyperframes', 'credit-limit.json'), '{"credits":0}\n');
+  const caller = path.join(TEMP_ROOT, 'caller-standalone-cap');
+  mkdirSync(caller, { recursive: true });
+  const trace = path.join(TEMP_ROOT, 'trace-standalone-cap.jsonl');
+  const outWav = path.join(caller, 'narration.wav');
+  const res = runScript(
+    HEYGEN_TTS,
+    ['Bonjour, ceci est un test.', '-o', outWav, `--project=${dir}`, '--lang=fr'],
+    { cwd: caller, env: childEnv({ trace, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }) },
+  );
+  const t = readTrace(trace);
+  assert.notEqual(res.status, 0, `a capped --project must refuse\n${diag(res)}`);
+  assert.match(`${res.stdout}${res.stderr}`, /credit limit|cannot be priced/i, diag(res));
+  assert.equal(t.length, 0, `zero traffic under the selected cap\n${traceDump(t)}`);
+  assert.ok(!existsSync(outWav), `no output may be written to the caller cwd\n${diag(res)}`);
+});
+
+test('entry: unknown and duplicate safety flags refuse before any route runs', () => {
+  const dir = makeFixture('unknown-dup-flags');
+  // Unknown option: strict parsing must fail visibly, before a config is read.
+  const trace1 = path.join(TEMP_ROOT, 'trace-unknown-flag.jsonl');
+  const res1 = runScript(AUDIO, [...audioArgv(dir), '--bogus-flag'], {
+    cwd: dir,
+    env: childEnv({ trace: trace1 }),
+  });
+  assert.notEqual(res1.status, 0, `an unknown option must fail\n${diag(res1)}`);
+  assert.match(res1.stderr, /Unknown option/, diag(res1));
+  assert.equal(readTrace(trace1).length, 0, `nothing may run for an unknown option\n${traceDump(readTrace(trace1))}`);
+  // Duplicate safety-critical option (mixed equals/separate syntax): two
+  // selections must conflict loudly instead of last-one-wins.
+  const trace2 = path.join(TEMP_ROOT, 'trace-dup-provider.jsonl');
+  const res2 = runScript(AUDIO, [...audioArgv(dir), '--provider=kokoro', '--provider', 'heygen'], {
+    cwd: dir,
+    env: childEnv({ trace: trace2, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  assert.notEqual(res2.status, 0, `a duplicated --provider must fail\n${diag(res2)}`);
+  assert.match(res2.stderr, /--provider may be given only once/, diag(res2));
+  assert.equal(readTrace(trace2).length, 0, `nothing may run for a duplicated safety flag\n${traceDump(readTrace(trace2))}`);
+  // Standalone: unknown option fails before auth resolution or any fetch.
+  const trace3 = path.join(TEMP_ROOT, 'trace-standalone-unknown.jsonl');
+  const res3 = runScript(HEYGEN_TTS, ['Hello there', '--bogus-flag'], {
+    cwd: dir,
+    env: childEnv({ trace: trace3, extra: { HEYGEN_API_KEY: 'dummy-heygen-key' } }),
+  });
+  assert.notEqual(res3.status, 0, `an unknown option must fail standalone\n${diag(res3)}`);
+  assert.match(res3.stderr, /Unknown option/, diag(res3));
+  assert.equal(readTrace(trace3).length, 0, `nothing may run for an unknown option\n${traceDump(readTrace(trace3))}`);
+});
+
+test('entry: duplicate normalized line ids refuse before any traffic', () => {
+  // 1 (number) and "1" (string) normalize to the same allocator key: the second
+  // line would overwrite the first's voice file and charge it twice.
+  const dir = makeFixture('duplicate-ids', {
+    request: {
+      lines: [
+        { id: 1, text: 'First spoken line.' },
+        { id: '1', text: 'Second spoken line.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-duplicate-ids.jsonl');
+  const res = runScript(AUDIO, [...audioArgv(dir)], {
+    cwd: dir,
+    env: childEnv({ trace }),
+  });
+  assert.notEqual(res.status, 0, `duplicate line ids must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /duplicate line id/, diag(res));
+  assert.equal(readTrace(trace).length, 0, `no route may run for duplicate ids\n${traceDump(readTrace(trace))}`);
+  assert.ok(
+    !existsSync(path.join(dir, 'assets', 'voice', '1.wav')),
+    'no voice file may be written for duplicate ids',
+  );
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
 });
 
 // ---------------------------------------------------------------------------

@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { downloadTo, noteProjectProviderKey, searchSounds } from "./heygen.mjs";
 import { agentWritePath } from "./media-record.mjs";
 import { pythonInvocation } from "./python.mjs";
+import { creditLimit } from "../../../scripts/lib/credit-limit.mjs";
 
 const r3 = (x) => Number(x.toFixed(3));
 const lyriaKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "";
@@ -118,14 +119,35 @@ export function generateBgmDetached({
   hasVoice,
   anomalies,
 }) {
+  // Decided first: with Lyria configured this cloud route spends on the key's
+  // account and cannot be priced against the project's cap, so the cap refuses
+  // it BEFORE any write, Python probe or process launch — and a refused cloud
+  // route is never quietly replaced with local MusicGen. With no configured
+  // Lyria the local MusicGen path below is untouched.
+  const lyriaConfigured = !!lyriaKey() && !!lyriaRecipe && existsSync(lyriaRecipe);
+  if (lyriaConfigured) {
+    let limit;
+    try {
+      limit = creditLimit(hyperframesDir);
+    } catch (error) {
+      // Unreadable or malformed cap: the same fail-closed diagnostic, surfaced
+      // as the disabled reason (the caller records it as an anomaly).
+      return { disabled: true, reason: error.message };
+    }
+    if (limit !== undefined) {
+      return {
+        disabled: true,
+        reason: `Lyria music cannot be priced against the project's credit limit of ${limit}; no music request was made`,
+      };
+    }
+  }
+
   const rel = agentWritePath(hyperframesDir, "assets/bgm/track.wav", { anomalies });
   const abs = join(hyperframesDir, rel);
   mkdirSync(join(hyperframesDir, "assets", "bgm"), { recursive: true });
   const log = join(hyperframesDir, "assets", "bgm", `bgm-${Date.now()}.log`);
   const targetS = Math.max(1, durationS);
   const baseMeta = { path: rel, mode: null, volume: bgmDefaultVolume(hasVoice), pending: true };
-
-  const lyriaConfigured = !!lyriaKey() && !!lyriaRecipe && existsSync(lyriaRecipe);
 
   // Make a backend runnable: prefer Lyria when configured (install google-genai
   // on demand), else ensure local MusicGen deps. Installs are synchronous here —

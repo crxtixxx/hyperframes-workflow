@@ -1,6 +1,6 @@
 import "../../../scripts/lib/windows-exe-search.mjs";
 import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
-import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
+import { creditLimit, refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
 // tts.mjs — multi-provider TTS for the media audio engine. A route is chosen ONLY from an explicit
 // selection (request.provider / --provider): missing or "auto" is the local Kokoro route, and no
 // credential is ever probed to pick a route (DA-015 — an available key alone never sends narration
@@ -21,9 +21,9 @@ import { refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
 // by the CLI — see the note above.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   heygenAuthHeaders,
   heygenCredential,
@@ -48,12 +48,14 @@ export function elevenlabsAvailable() {
   return r.status === 0;
 }
 
-// A selection is honored (and validated); missing or "auto" is the local Kokoro route. No credential
-// is probed to choose a route: an available key alone never selects a remote narration destination
-// (DA-015). An explicit choice that is unavailable fails with its reason — never a silent switch of
-// payer or provider.
+// A selection is honored (and validated); only an absent choice or the literal "auto" defaults
+// to the local Kokoro route — an explicit '', false or 0 is an invalid selection, not a default.
+// No credential is probed to choose a route: an available key alone never selects a remote
+// narration destination (DA-015). An explicit choice that is unavailable fails with its reason —
+// never a silent switch of payer or provider.
 export function pickProvider(userProvider) {
-  if (!userProvider || userProvider === "auto") return "kokoro";
+  if (userProvider === undefined || userProvider === null || userProvider === "auto")
+    return "kokoro";
   if (!["heygen", "elevenlabs", "kokoro", "gemini"].includes(userProvider))
     throw new Error(`invalid provider "${userProvider}" (heygen | elevenlabs | kokoro | gemini)`);
   if (userProvider === "gemini" && !geminiConfigured())
@@ -66,6 +68,57 @@ export function pickProvider(userProvider) {
     throw new Error("provider=elevenlabs but $ELEVENLABS_API_KEY is not set");
   if (userProvider === "elevenlabs") noteProjectElevenLabsKey();
   return userProvider;
+}
+
+// ── direct-remote budget guard (DA-016) ──────────────────────────────────────
+// None of the direct remote TTS calls carries a defensible estimate in HyperFrames
+// credits, so the SELECTED project's `.hyperframes/credit-limit.json` caps them all:
+// under a named cap (zero or positive) they refuse instead of dispatching — no
+// request, no voice-catalog fetch, no provider program. HeyGen reuses refuseUnderLimit
+// (its priced alternative is `media-use generate --type voice`); Gemini/ElevenLabs get
+// a diagnostic naming the provider, with no command that would bill a different one.
+// Local routes (kokoro, recordings) and an uncapped project are untouched, and an
+// invalid selected project fails clearly — never silently read as "uncapped".
+// Throws; callers surface the message (entrypoints die, the dispatcher returns
+// synthesizeOne's { ok:false } shape).
+export function assertDirectTtsBudget(provider, projectDir) {
+  if (provider !== "heygen" && provider !== "gemini" && provider !== "elevenlabs") return;
+  const dir = canonicalCapProject(projectDir);
+  if (provider === "heygen") {
+    refuseUnderLimit(dir, "a HeyGen voice", "voice");
+    return;
+  }
+  const limit = creditLimit(dir);
+  if (limit === undefined) return;
+  throw new Error(
+    `media-use: ${provider} TTS cannot be priced against this project's credit limit of ${limit} ` +
+      `(${join(dir, ".hyperframes", "credit-limit.json")}), so no request was sent; nothing was made`,
+  );
+}
+
+// The selected project, canonicalized for the cap read: it must exist and be a directory,
+// or a bad path would make "cap file missing" read as "uncapped".
+function canonicalCapProject(projectDir) {
+  const dir = resolve(projectDir ?? process.cwd());
+  let stat;
+  try {
+    stat = statSync(dir);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR")
+      throw new Error(
+        `selected project ${dir} does not exist — pass an existing project directory ` +
+          `(its .hyperframes/credit-limit.json sets the cap)`,
+      );
+    throw new Error(
+      `selected project ${dir} cannot be read (${error?.code ?? error.message}) — pass an existing project directory`,
+    );
+  }
+  if (!stat.isDirectory())
+    throw new Error(
+      `selected project ${dir} is not a directory — pass an existing project directory ` +
+        `(its .hyperframes/credit-limit.json sets the cap)`,
+    );
+  return realpathSync(dir);
 }
 
 // ── voice resolution ──────────────────────────────────────────────────────────
@@ -305,10 +358,25 @@ export async function synthesizeOne({
 }) {
   // `headers`: the auth the entrypoint resolved once for the selected HeyGen route (DA-015) —
   // passed straight through so catalog and speech travel on the same credential.
-  if (provider === "heygen") return synthesizeHeygen({ text, voiceId, lang, speed, wavAbs, headers });
-  if (provider === "gemini")
+  // `projectDir`: the selected project threads to every remote dispatch guard (DA-016).
+  if (provider === "heygen")
+    return synthesizeHeygen({ text, voiceId, lang, speed, wavAbs, headers, projectDir: hyperframesDir });
+  if (provider === "gemini") {
+    // Final dispatch guard (DA-016): refuse under the cap before geminiAuth spawns or fetches.
+    try {
+      assertDirectTtsBudget("gemini", hyperframesDir);
+    } catch (e) {
+      return { ok: false, words: null, error: e.message };
+    }
     return synthesizeGemini({ text, voiceId, model, style, speed, wavAbs });
+  }
   if (provider === "elevenlabs") {
+    // Final dispatch guard (DA-016): refuse under the cap before the Python SDK runs.
+    try {
+      assertDirectTtsBudget("elevenlabs", hyperframesDir);
+    } catch (e) {
+      return { ok: false, words: null, error: e.message };
+    }
     // The Python helper writes straight to wavAbs; unlike heygen (transcodeToWav)
     // and kokoro (the `hyperframes tts` CLI), it does NOT create the parent dir,
     // so on a fresh project (no assets/voice/ yet) the save fails and the line is
@@ -352,16 +420,24 @@ export function synthResult(r, wavAbs, label) {
 // `headers` (first argument) is the auth the entrypoint resolved once for the selected HeyGen
 // route: when given, it is used as-is and no credential is re-resolved mid-request. Without it
 // the resolver runs here, exactly as before (library callers, tests via deps.heygenAuthHeaders).
+// `projectDir` (first argument) is the selected project threaded by synthesizeOne for the DA-016
+// budget guard; deps.projectDir keeps external direct callers' injection, and the historical
+// default when neither is given stays process.cwd().
 // Every failure path returns an `error` string so the caller can surface WHY a
 // line was dropped instead of the bare "TTS failed" that hid the real cause
 // (e.g. an HTTP 402 plan_upgrade_required thrown by heygenJSON was swallowed).
-export async function synthesizeHeygen({ text, voiceId, lang, speed, wavAbs, headers }, deps = {}) {
+export async function synthesizeHeygen(
+  { text, voiceId, lang, speed, wavAbs, headers, projectDir },
+  deps = {},
+) {
   const requestJSON = deps.heygenJSON ?? heygenJSON;
   const authHeaders = deps.heygenAuthHeaders ?? heygenAuthHeaders;
   const fetchImpl = deps.fetch ?? fetch;
   const transcode = deps.transcodeToWav ?? transcodeToWav;
   try {
-    refuseUnderLimit(deps.projectDir ?? process.cwd(), "a HeyGen voice", "voice");
+    // Final dispatch guard (DA-016): the cap check inside the try keeps the
+    // { ok:false, words:null, error } contract for every failure path.
+    assertDirectTtsBudget("heygen", deps.projectDir ?? projectDir);
     const body = { text, voice_id: voiceId, speed };
     if (lang !== "en") body.language = lang;
     const payload = await requestJSON(`/voices/speech`, {

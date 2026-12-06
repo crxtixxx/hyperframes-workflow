@@ -43,8 +43,10 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 import { heygenAuthHeaders, heygenCredential, loadEnvFromDir } from "./lib/heygen.mjs";
 import {
+  assertDirectTtsBudget,
   ffprobeDuration,
   pickProvider,
   resolveVoiceId,
@@ -64,16 +66,57 @@ import { terminalText } from "../../scripts/lib/terminal-text.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
-const flag = (name, def) => {
-  const i = argv.indexOf(`--${name}`);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : def;
-};
-const has = (name) => argv.includes(`--${name}`);
 const die = (m) => {
   console.error(`✗ audio engine: ${m}`.split("\n").map(terminalText).join("\n"));
   process.exit(1);
 };
 const r3 = (x) => Number(x.toFixed(3));
+
+// CLI parsing via node:util parseArgs (strict): `--opt value` and `--opt=value` both
+// work, unknown options and any positional fail HERE — before a config is read or a
+// route is picked. The engine takes no positional arguments. `--no-bgm` is boolean;
+// every other option takes a string value (same names/defaults as before).
+const OPTIONS = {
+  hyperframes: { type: "string" },
+  request: { type: "string" },
+  out: { type: "string" },
+  "sfx-lib": { type: "string" },
+  "lyria-recipe": { type: "string" },
+  only: { type: "string" },
+  provider: { type: "string" },
+  "bgm-mode": { type: "string" },
+  "no-bgm": { type: "boolean" },
+  voice: { type: "string" },
+  speed: { type: "string" },
+  lang: { type: "string" },
+  "seed-seconds": { type: "string" },
+  "tts-model": { type: "string" },
+  style: { type: "string" },
+};
+let values;
+try {
+  ({ values } = parseArgs({ args: argv, options: OPTIONS, strict: true, allowPositionals: false }));
+} catch (error) {
+  // A bare or ambiguous --provider keeps the fixture-facing wording: it is a
+  // selection mistake, never a request to fall back to request.provider (DA-015).
+  if (error?.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE" && String(error.message).includes("--provider"))
+    die("--provider needs a value: auto | heygen | elevenlabs | kokoro | gemini");
+  die(error.message);
+}
+
+// Safety-critical selections: exactly one occurrence and never an empty value —
+// two conflicting --provider/--hyperframes values must not silently pick one,
+// and `--hyperframes=` must not resolve to the current directory by accident.
+const occurrences = (name) => argv.filter((t) => t === `--${name}` || t.startsWith(`--${name}=`)).length;
+for (const [name, hint] of [
+  ["provider", "auto | heygen | elevenlabs | kokoro | gemini"],
+  ["hyperframes", "the selected project directory"],
+]) {
+  const count = occurrences(name);
+  if (count > 1) die(`--${name} may be given only once (got ${count}) — conflicting selections`);
+  if (Object.hasOwn(values, name) && values[name] === "")
+    die(`--${name} needs a value: ${hint}`);
+}
 
 // Two independent reports of an unbounded Promise.all over TTS lines
 // overwhelming a machine: one OOM'd 12/13 concurrent Kokoro TTS +
@@ -85,29 +128,26 @@ const r3 = (x) => Number(x.toFixed(3));
 // parallel, just bounded.
 const ttsConcurrency = Math.max(1, Number(process.env.HYPERFRAMES_TTS_CONCURRENCY) || 4);
 
-const hyperframesDir = resolve(flag("hyperframes", "."));
-const requestPath = resolve(flag("request", join(hyperframesDir, "audio_request.json")));
-const outPath = resolve(flag("out", join(hyperframesDir, "audio_meta.json")));
-const sfxLibDir = resolve(flag("sfx-lib", BUNDLED_SFX_DIR));
-const lyriaRecipe = resolve(flag("lyria-recipe", join(HERE, "lyria-recipe.py")));
-const onlyArg = flag("only", "tts,bgm,sfx");
+const hyperframesDir = resolve(values.hyperframes ?? ".");
+const requestPath = resolve(values.request ?? join(hyperframesDir, "audio_request.json"));
+const outPath = resolve(values.out ?? join(hyperframesDir, "audio_meta.json"));
+const sfxLibDir = resolve(values["sfx-lib"] ?? BUNDLED_SFX_DIR);
+const lyriaRecipe = resolve(values["lyria-recipe"] ?? join(HERE, "lyria-recipe.py"));
+const onlyArg = values.only ?? "tts,bgm,sfx";
 const only = new Set(
   onlyArg
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean),
 );
-const providerOverride = flag("provider", null);
-// A bare `--provider` (no value at all, or the next token is another flag) is a mistake —
-// not a request to fall back to request.provider. Reject it before anything runs (DA-015).
-if (argv.includes("--provider") && (!providerOverride || providerOverride.startsWith("--")))
-  die("--provider needs a value: auto | heygen | elevenlabs | kokoro | gemini");
-const bgmModeOverride = flag("bgm-mode", null);
-const noBgm = has("no-bgm");
-const voiceOverride = flag("voice", null);
-const speedOverride = flag("speed", null);
-const langOverride = flag("lang", null);
-const seedSeconds = Number(flag("seed-seconds", "28")) || 28;
+// The bare/missing --provider case was already rejected by the parse block above.
+const providerOverride = values.provider ?? null;
+const bgmModeOverride = values["bgm-mode"] ?? null;
+const noBgm = values["no-bgm"] === true;
+const voiceOverride = values.voice ?? null;
+const speedOverride = values.speed ?? null;
+const langOverride = values.lang ?? null;
+const seedSeconds = Number(values["seed-seconds"] ?? "28") || 28;
 
 if (!existsSync(requestPath)) die(`audio_request.json not found at ${requestPath}`);
 let request;
@@ -151,6 +191,22 @@ let voiceId = prev.voice_id ?? null;
 // mid-request, so the whole route travels on one credential (DA-015).
 let heygenTtsHeaders;
 if (only.has("tts") && lines.length) {
+  // Each spoken or recorded line owns one voice file, keyed String(line.id) by the
+  // allocator — a duplicate id (including 1 vs "1") would write and charge the same
+  // line twice, so refuse before path allocation, route selection or any traffic.
+  // Empty ids stay the allocator's own plain-name error below.
+  const seenIds = new Set();
+  for (const line of lines) {
+    if (!(String(line.text ?? "").trim() || line.audio)) continue;
+    const id = String(line.id);
+    if (id === "") continue;
+    if (seenIds.has(id))
+      die(
+        `duplicate line id ${JSON.stringify(id)} — every spoken or recorded line needs its own id ` +
+          `(1 and "1" count as the same id); nothing was synthesized`,
+      );
+    seenIds.add(id);
+  }
   // Every voice file and recording path is checked before any TTS runs.
   let paths;
   const recordings = new Map();
@@ -166,6 +222,14 @@ if (only.has("tts") && lines.length) {
     // An explicit choice that cannot be honored fails here with its reason (no fallback).
     try {
       ttsProvider = pickProvider(providerOverride ?? request.provider ?? null);
+    } catch (e) {
+      die(e.message);
+    }
+    // DA-016: the SELECTED project's cap must clear every direct remote route before
+    // auth resolution, the voice catalog or any synthesis. Kokoro/recordings never
+    // reach a dispatch inside the guard; an invalid selected project fails clearly.
+    try {
+      assertDirectTtsBudget(ttsProvider, hyperframesDir);
     } catch (e) {
       die(e.message);
     }
@@ -190,6 +254,11 @@ if (only.has("tts") && lines.length) {
     voiceId = null;
   }
   console.error(terminalText(`· tts: ${ttsProvider} · voice ${voiceId} · ${lines.length} line(s)`));
+  // Remote synthesis attempts this run — an explicitly selected remote provider whose
+  // attempted lines ALL failed must not be reported as success (status contract below).
+  let synthAttempted = 0;
+  let synthSucceeded = 0;
+  const synthFailureReasons = [];
   // A line with `audio` is the person's own recording (path inside the project), with optional
   // `words`; `speed` applies to it like to a generated voice. Returns synthesizeOne's shape.
   const useRecording = (line, abs) => {
@@ -211,6 +280,10 @@ if (only.has("tts") && lines.length) {
     }
     const rel = paths.get(id);
     const abs = join(hyperframesDir, rel);
+    // A non-recording line with nonblank text is a remote/local synthesis attempt;
+    // blank text returned above, so reaching here means it is actually attempted.
+    const isSynth = !line.audio;
+    if (isSynth) synthAttempted += 1;
     const { ok, words, error, source } = line.audio
       ? useRecording(line, abs)
       : await synthesizeOne({
@@ -219,25 +292,28 @@ if (only.has("tts") && lines.length) {
           voiceId,
           lang,
           speed,
-          model: flag("tts-model", request.tts_model),
-          style: flag("style", line.style ?? request.style),
+          model: values["tts-model"] ?? request.tts_model,
+          style: values.style ?? line.style ?? request.style,
           wavAbs: abs,
           hyperframesDir,
           headers: heygenTtsHeaders,
         });
     if (!ok) {
-      anomalies.push(
-        `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`,
-      );
+      const reason = `line ${id}: ${line.audio ? "recording" : "TTS"} failed — omitted${error ? ` (${error})` : ""}`;
+      anomalies.push(reason);
+      if (isSynth) synthFailureReasons.push(reason);
       return null;
     }
     let wordArr = words; // heygen: native; else transcribe
     if (!wordArr) wordArr = await transcribeWav({ wavRel: rel, lang, hyperframesDir });
     const dur = ffprobeDuration(abs);
     if (!isFinite(dur) || dur <= 0) {
-      anomalies.push(`line ${id}: bad voice duration — omitted`);
+      const reason = `line ${id}: bad voice duration — omitted`;
+      anomalies.push(reason);
+      if (isSynth) synthFailureReasons.push(reason);
       return null;
     }
+    if (isSynth) synthSucceeded += 1;
     return {
       id,
       path: rel,
@@ -252,6 +328,20 @@ if (only.has("tts") && lines.length) {
     console.error(
       terminalText(`  voice ${v.id}: ${v.path} (${v.duration_s}s, ${v.words.length} words)`),
     );
+  // Status contract: an explicitly selected remote provider (HeyGen/Gemini/ElevenLabs)
+  // whose attempted lines ALL failed exits nonzero with the provider's own reasons —
+  // never a success banner before BGM/SFX/meta. A recording's success is not remote
+  // success; a partial success and the local Kokoro route keep their conventions.
+  if (
+    (ttsProvider === "heygen" || ttsProvider === "gemini" || ttsProvider === "elevenlabs") &&
+    synthAttempted > 0 &&
+    synthSucceeded === 0
+  ) {
+    die(
+      `${ttsProvider}: all ${synthAttempted} attempted line(s) failed — no remote narration line succeeded; provider reasons:\n` +
+        synthFailureReasons.join("\n"),
+    );
+  }
 }
 const hasVoice = voices.length > 0;
 const totalDuration = r3(voices.reduce((a, v) => a + (v.duration_s || 0), 0));
