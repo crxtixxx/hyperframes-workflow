@@ -193,35 +193,43 @@ const anomalies = [];
 
 // File-identity guard: voicePaths has computed the FINAL relative paths (its
 // project-path protection has run, so stat below is safe). Two allocated voice
-// outputs that name one file — by portable name or by inode when both already
-// exist as one regular file (a hard link) — would overwrite each other and be
-// paid for twice. It iterates the allocation map itself: a blank line shares no
-// allocation, so a blank line merely reusing a spoken line's id cannot double
-// count that one real file. ids may differ (a suffix chosen to protect existing
-// content can meet a literal id), so the FINAL outputs are what is checked. The
-// portable key is NFC → Unicode uppercase → lowercase → NFC: plain String
-// methods only, no external case-fold dependency — and it intentionally refuses
-// portable aliases (Intro/intro, NFC/NFD accents, final-sigma ς vs medial σ,
-// which uppercasing folds together), so a project stays reusable on case-
-// insensitive or normalization-insensitive disks even when the two names are
-// separate files on this machine (e.g. case on Linux). Nothing is rewritten and
+// outputs that name one file — by collated portable name or by inode when both
+// already exist as one regular file (a hard link) — would overwrite each other
+// and be paid for twice. It iterates the allocation map itself: a blank line
+// shares no allocation, so a blank line merely reusing a spoken line's id
+// cannot double count that one real file. ids may differ (a suffix chosen to
+// protect existing content can meet a literal id), so the FINAL outputs are
+// what is checked. The portable comparison is a single NFC-normalized ordering
+// by Intl.Collator("und", { usage: "search", sensitivity: "accent" }) —
+// case-insensitive Unicode comparison that keeps accent distinctions: ß/ẞ,
+// σ/ς, Intro/intro and NFC/NFD é compare equal while plain ss/ß and è/é stay
+// distinct — replacing the homemade case fold, which missed ß vs ẞ. It
+// intentionally refuses portable aliases, including equivalent collation names
+// some platforms fold and others do not, so a project stays reusable across
+// case- or normalization-insensitive disks even when the two names are
+// separate files on this machine (e.g. case on Linux). Allocations are sorted
+// once (O(n log n)) and only neighbours are compared. Nothing is rewritten and
 // no id changes: the guard only refuses. Inode identity uses bigint stats so
 // dev/ino compare exactly. Voices only.
+const PORTABLE_NAME_COLLATOR = new Intl.Collator("und", {
+  usage: "search",
+  sensitivity: "accent",
+});
 function assertDistinctVoiceOutputs(paths, projectDir) {
-  const byPortable = new Map();
-  for (const [id, rel] of paths) {
-    const key = rel.normalize("NFC").toUpperCase().toLowerCase().normalize("NFC");
-    const prev = byPortable.get(key);
-    if (prev)
-      die(
-        `voice output collision: line ${JSON.stringify(prev.id)} → ${prev.rel} and ` +
-          `line ${JSON.stringify(id)} → ${rel} land on the same file on a case-insensitive ` +
-          `or Unicode-normalizing disk — change the line ids so the outputs are distinct everywhere`,
-      );
-    byPortable.set(key, { id, rel });
+  const allocations = [...paths].map(([id, rel]) => ({ id, rel, key: rel.normalize("NFC") }));
+  allocations.sort((a, b) => PORTABLE_NAME_COLLATOR.compare(a.key, b.key));
+  for (let i = 1; i < allocations.length; i++) {
+    const prev = allocations[i - 1];
+    const cur = allocations[i];
+    if (PORTABLE_NAME_COLLATOR.compare(prev.key, cur.key) !== 0) continue;
+    die(
+      `voice output collision: line ${JSON.stringify(prev.id)} → ${prev.rel} and ` +
+        `line ${JSON.stringify(cur.id)} → ${cur.rel} land on the same file on a case-insensitive ` +
+        `or Unicode-normalizing disk — change the line ids so the outputs are distinct everywhere`,
+    );
   }
   const byInode = new Map();
-  for (const { id, rel } of byPortable.values()) {
+  for (const { id, rel } of allocations) {
     let stat;
     try {
       stat = statSync(join(projectDir, rel), { bigint: true, throwIfNoEntry: false });

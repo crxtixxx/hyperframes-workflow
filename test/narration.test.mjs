@@ -1003,6 +1003,26 @@ test('entry: final-sigma and medial-sigma outputs are refused before any dispatc
   assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
 });
 
+test('entry: ß and ẞ voice outputs are refused before any dispatch', () => {
+  // The reviewer's pair: one Mac file for ß.wav and ẞ.wav, which the previous
+  // upper-then-lower fold missed ("ss" vs "ß"). The collation ordering must
+  // refuse them with zero mocked requests.
+  const dir = makeFixture('sharp-s-collision', {
+    request: {
+      lines: [
+        { id: 'sharp' + String.fromCharCode(0x00df), text: 'Small sharp s line.' },
+        { id: 'sharp' + String.fromCharCode(0x1e9e), text: 'Capital sharp s line.' },
+      ],
+    },
+  });
+  const trace = path.join(TEMP_ROOT, 'trace-sharp-s-collision.jsonl');
+  const res = runScript(AUDIO, audioArgv(dir), { cwd: dir, env: childEnv({ trace }) });
+  assert.notEqual(res.status, 0, `ß/ẞ-colliding outputs must be refused\n${diag(res)}`);
+  assert.match(res.stderr, /voice output collision/, diag(res));
+  assert.equal(readTrace(trace).length, 0, `zero mocked requests before dispatch\n${traceDump(readTrace(trace))}`);
+  assert.ok(!existsSync(path.join(dir, 'audio_meta.json')), 'the engine must exit before writing meta');
+});
+
 // ---------------------------------------------------------------------------
 // Cleanup: move the disposable fixture root to the Trash (never rm); retained
 // if the helper is unavailable, like the installer suite does.
