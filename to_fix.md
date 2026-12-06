@@ -14,10 +14,10 @@ Work top to bottom. Treat the first section as the gate for unattended upgrades 
 
 ## 2. Make installation and updates predictable
 
-- [ ] **Require a complete eight-skill bundle** (DA-004). Report missing IDs before writing anything.
-- [ ] **Add `motion-designer` to the bundled pack.** Ship `SKILL.md`, `LIBRARY.md`, and `motion-kit.js`; add its ID to the installer allowlist and the complete-bundle check; include it in tests, the managed `AGENTS.md` block where relevant, and the installed skill list.
+- [x] **Require a complete eight-skill bundle** (DA-004). Report missing IDs before writing anything.
+- [x] **Add `motion-designer` to the bundled pack.** Ship `SKILL.md`, `LIBRARY.md`, and `motion-kit.js`; add its ID to the installer allowlist and the complete-bundle check; include it in tests, the managed `AGENTS.md` block where relevant, and the installed skill list.
 - [ ] **Keep the cache simple and skill-only.** Store the downloaded pack at `~/Hyperframes-skill-cache`. Validate only that the expected file count and relative file names match; do not verify digests, receipts, locks, or immutable generations. Use the cache only for installer option 3; options 1 and 2 always clone the latest public GitHub source and never read it. After every successful online project install (option 1 or `--mode local --source online`), check the cache: leave it untouched when valid, otherwise replace it with the freshly fetched pack. Ensure a cache-source install uses the cache whether launched from the installed skill or a checkout. Replace the DA-001/DA-005-based cache safety work with this design and remove tests that only exercised the old bootstrap-receipt/overlapping-refresh model.
-- [ ] **Protect unmanaged `AGENTS.md` text** (DA-007). Reject invalid UTF-8 before writing or preserve unmanaged spans byte-for-byte. Test existing UTF-8, BOM, CRLF, and non-UTF-8 guides.
+- [x] **Protect unmanaged `AGENTS.md` text** (DA-007). Reject invalid UTF-8 before writing or preserve unmanaged spans byte-for-byte. Test existing UTF-8, BOM, CRLF, and non-UTF-8 guides.
 - [ ] **Validate Git timeout configuration and generated launcher paths** (DA-006, DA-008). Report invalid timeout values directly. Verify the launcher works in paths with spaces and shell-significant characters on the supported shells.
 - [ ] **Define what install receipts cover** (DA-003). Decide whether changes to executable bits and empty directories count. If the receipt format changes, handle existing receipts explicitly and test upgrades on Windows and POSIX systems.
 - [ ] **Define staging and backup retention** (DA-012). Separate throwaway clone and staging files from recovery backups, and document what can be cleaned up after success, failure, or a no-op.

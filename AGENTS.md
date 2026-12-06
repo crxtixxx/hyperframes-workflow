@@ -9,11 +9,11 @@ This file guides work in the installer checkout. `pack/AGENTS.md` is the templat
 
 ## Skills and installation
 
-- The pack bundles eight skills. `motion-designer` is one of them; it supplies per-shot curves, timing, and motion devices and must stay in the allowlist, complete-bundle check, and tests.
+- The pack bundles eight skills. `motion-designer` is one of them; it supplies per-shot curves, timing, and motion devices and must stay in the allowlist, complete-bundle check, and tests. `validatePack` refuses a pack missing any required skill before writing.
 - `install.mjs` is the only installer. Keep it dependency-free on Node.js 22+; do not add npm packages for installation.
-- The optional source cache lives at `~/Hyperframes-skill-cache`. Only installer option 3 reads it, and the check is intentionally simple: expected file count and relative names. Options 1 and 2 always clone the latest public GitHub source.
-- After a successful online project install, leave a valid cache untouched and refresh a missing or mismatched one from the fetched pack. Do not add receipt, digest, lock, or generation machinery just for the cache.
-- Regression tests live in `test/*.test.mjs`. Run `node --test test/*.test.mjs`; fixtures must stay offline, use local Git repositories, and never touch a live project.
+- `package.json` is the npm packaging manifest (`@cristi/animation-skills`, bin `animation-skills`). Its `files` allowlist ships `install.mjs`, `pack/`, `bootstrap/`, `LICENSE`, `NOTICE.md`, and `README.md`; there is no build step and no runtime dependency. Publishing is manual and not done yet; a scoped package needs `--access public`.
+- Source selection: with no `--source`, an install reads the `pack/` bundled beside `install.mjs` (the npm/npx case) and needs no Git. An explicit `--repo` forces an online clone, `--source online` fetches, and `--source cache` reads the bootstrap cache written by `--mode bootstrap`. Do not add receipt, digest, lock, or generation machinery just for the cache.
+- Regression tests live in `test/*.test.mjs`. Run `node --test test/`; fixtures must stay offline, use local Git repositories, and never touch a live project.
 - `to_fix.md` is the ordered backlog. Keep completed work checked off and record design decisions there.
 
 ## Git

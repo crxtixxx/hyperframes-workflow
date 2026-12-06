@@ -73,6 +73,8 @@ To explicitly fetch the latest source available from the configured repository:
 node "./hyperframes-workflow/install.mjs" --mode local --project "./my-film-project" --source online
 ```
 
+Online mode clones this project's repository, which is private: it works only for people with access. If you installed from npm, the bundled pack (no `--source`) is the supported route, and a populated bootstrap cache is the offline alternative.
+
 You can override the source repository with a URL or Git source:
 
 ```sh
