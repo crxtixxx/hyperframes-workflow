@@ -8,9 +8,9 @@ Work top to bottom. Treat the first section as the gate for unattended upgrades 
 
 - [x] **Implement installer regression tests.** Use built-in `node:test`, local Git fixture repositories, and isolated project, home, and temporary directories. Start with first and repeat installs, upgrades, conflict refusal for edited skills, unrelated file preservation, and an incomplete pack. Require no network, credentials, or live projects.
 - [x] **Install from a single verified cache generation** (DA-001). Stage from an immutable snapshot, or lock the cache while taking and verifying a snapshot. Test an overlapping refresh and install: the project must receive one coherent version, or no live files should change.
-- [ ] **Make interrupted upgrades recoverable** (DA-002). Record the planned changes and backup paths before the first live write. Test interruption during both project and bootstrap upgrades. The next run should be able to finish or roll back without losing an existing skill or guide.
-- [ ] **Require explicit selection of a paid provider using the user’s own key** (DA-015). If the selected route is unavailable, explain why instead of switching payer or data destination. Use provider mocks to prove an available key alone never triggers a request.
-- [ ] **Enforce the selected project’s spending cap before direct TTS calls** (DA-016). Pass the project through all provider paths. Decide and document how to handle providers whose costs cannot be measured against the cap. Test a zero-cap project launched from another working directory, with no billable calls.
+- [x] **Make interrupted upgrades recoverable** (DA-002). Record the planned changes and backup paths before the first live write. Test interruption during both project and bootstrap upgrades. The next run should be able to finish or roll back without losing an existing skill or guide.
+- [x] **Require explicit selection of a paid provider using the user’s own key** (DA-015). If the selected route is unavailable, explain why instead of switching payer or data destination. Use provider mocks to prove an available key alone never triggers a request.
+- [x] **Enforce the selected project’s spending cap before direct TTS calls** (DA-016). Pass the project through all provider paths. Decide and document how to handle providers whose costs cannot be measured against the cap. Test a zero-cap project launched from another working directory, with no billable calls.
 
 ## 2. Make installation and updates predictable
 
