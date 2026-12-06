@@ -16,7 +16,7 @@ import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // heygen CLI; plain HTTP needs $HEYGEN_ALLOW_HTTP=1, as there.
 // Vendored so the skill ships standalone. Pure node.
 
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -33,10 +33,17 @@ function heygenApiUrl() {
   try {
     url = new URL(raw);
   } catch {
-    throw new Error(`HEYGEN_API_BASE (${raw}) is not a valid absolute URL.`);
+    throw new Error("HEYGEN_API_BASE is not a valid absolute URL.");
   }
+  // A plain origin plus an optional path prefix (the gateway case). Credentials,
+  // a query or a fragment would either leak into the request URL or change where
+  // it goes — refuse without echoing the value, which may carry the secret.
+  if (url.username || url.password || url.search || url.hash)
+    throw new Error(
+      "HEYGEN_API_BASE must be a plain http(s) origin with an optional path prefix — no embedded credentials, query, or fragment.",
+    );
   if (url.protocol !== "https:" && url.protocol !== "http:")
-    throw new Error(`HEYGEN_API_BASE (${raw}) must be an http(s) URL, got ${url.protocol}.`);
+    throw new Error(`HEYGEN_API_BASE must be an http(s) URL, got ${url.protocol}.`);
   return url;
 }
 
@@ -359,10 +366,22 @@ function resolveCredential({ allowApiKeyFallback = true } = {}) {
   return { headers: { "X-Api-Key": process.env[projectName] } };
 }
 
+// A path that exists as a link whose target is missing. readFileSync follows links, so it
+// reports the same ENOENT as a genuinely absent file; lstat (which does not follow) plus a
+// follow-check distinguishes them. Any lstat failure (absent parent, platform permission)
+// answers false — detection is skipped rather than invented.
+function isDanglingLink(path) {
+  try {
+    return lstatSync(path).isSymbolicLink() && !existsSync(path);
+  } catch {
+    return false;
+  }
+}
+
 // The credential saved in ~/.hyperframes/credentials: { headers } | { expired: true, foreign? } | { unreadable } | null.
-// `strict` (narration TTS) additionally reports an OAuth record that is present but damaged — no usable token string,
-// or a supplied expiry that does not parse — as { unreadable } so its diagnostic surfaces before any API-key
-// fallback; non-strict keeps its previous answers, and a store with no OAuth record at all is untouched.
+// `strict` (narration TTS) additionally reports — as { unreadable }, before any API-key fallback — a damaged OAuth
+// record (no usable token string, or a supplied expiry that does not parse) and a credentials path or config dir
+// that dangles; non-strict keeps its previous answers, and a store with no OAuth record at all is untouched.
 function storedCredential({ strict = false } = {}) {
   const root = process.env.HYPERFRAMES_CONFIG_DIR || join(homedir(), ".hyperframes");
   const file = join(root, ...(process.env.HYPERFRAMES_ENV === "dev" ? ["dev"] : []), "credentials");
@@ -370,7 +389,18 @@ function storedCredential({ strict = false } = {}) {
   try {
     raw = readFileSync(file, "utf8").trim();
   } catch (error) {
-    return error.code === "ENOENT" ? null : { unreadable: { file, code: error.code } };
+    if (error.code !== "ENOENT") return { unreadable: { file, code: error.code } };
+    // Strict narration: a path that exists but points nowhere is a broken store, not an
+    // absent one. readFileSync follows links, so ENOENT alone would read a dangling
+    // credentials link (or config dir) as "no login" and let a shell API key stand in.
+    // Genuine absence and links to real targets stay as before; non-strict is unchanged.
+    if (strict) {
+      if (isDanglingLink(file)) return { unreadable: { file, code: "dangling link" } };
+      const configDirs = process.env.HYPERFRAMES_ENV === "dev" ? [join(root, "dev"), root] : [root];
+      if (configDirs.some(isDanglingLink))
+        return { unreadable: { file, code: "dangling config dir link" } };
+    }
+    return null;
   }
   if (!raw) return null;
   if (!raw.startsWith("{")) return { headers: { "X-Api-Key": raw } };
@@ -384,14 +414,21 @@ function storedCredential({ strict = false } = {}) {
   }
   const oauth = cred.oauth;
   // Strict narration: an OAuth record the login explicitly wrote but that carries no usable
-  // token, or a supplied expiry that does not parse, is damaged — its own diagnostic must
-  // surface before any API-key fallback instead of the record falling through to one. An
-  // expiry field that is absent entirely keeps its previous answer.
+  // token (a string that trims to non-empty) or a supplied expiry that is not a parsable
+  // date string / finite timestamp (null, empty, false and unparseable values all count) is
+  // damaged — its own diagnostic must surface before any API-key fallback instead of the
+  // record falling through to one. An expiry field that is absent entirely keeps its
+  // previous answer, and a legacy `oauth: null` is not a record: its benign old behavior
+  // stands.
   if (strict && oauth !== undefined && oauth !== null) {
     const token = oauth.access_token;
-    const hasToken = typeof token === "string" && token.length > 0;
-    const badExpiry = Boolean(oauth.expires_at) && Number.isNaN(new Date(oauth.expires_at).getTime());
-    if (!hasToken || badExpiry)
+    const hasToken = typeof token === "string" && token.trim() !== "";
+    const expiry = oauth.expires_at;
+    const expiryOk =
+      expiry === undefined ||
+      ((typeof expiry === "string" || typeof expiry === "number") &&
+        !Number.isNaN(new Date(expiry).getTime()));
+    if (!hasToken || !expiryOk)
       return {
         unreadable: {
           file,
@@ -465,8 +502,12 @@ export function heygenAuthHeaders({ allowApiKeyFallback = true } = {}) {
 }
 
 // Authed JSON request against the v3 API; throws on a non-OK status.
+// `redirect: "error"`: every caller here sends an authenticated request (X-Api-Key
+// or Bearer), and Node's default follow mode would replay those headers to whatever
+// origin answers a 3xx — an unapproved origin or protocol. Refuse the redirect
+// instead: no forwarding, no retry.
 export async function heygenJSON(path, { method = "GET", headers = {}, body } = {}) {
-  const opts = { method, headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers } };
+  const opts = { method, headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers }, redirect: "error" };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);

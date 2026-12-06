@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -336,6 +336,222 @@ test('damaged login: strict refuses before any API key; valid/expired/store-only
   await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgStoreKey }, async () => {
     const { heygenAuthHeaders } = await importHeygen();
     assert.equal(heygenAuthHeaders({ allowApiKeyFallback: false })['X-Api-Key'], 'stored-api-key');
+  });
+});
+
+// ── 4. Redirect policy on authenticated narration calls ──────────────────────
+
+// Fetch mock that answers a synthetic 200 and records every call, so the policy
+// under test is asserted from the options the library actually passed.
+async function withFetchMock(fn) {
+  const calls = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test('redirect: authenticated HeyGen JSON refuses redirects; ordinary HTTPS unchanged', async () => {
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgEmpty }, async () => {
+    await withFetchMock(async (calls) => {
+      const { heygenJSON } = await importHeygen();
+      const payload = await heygenJSON('/voices/speech', {
+        method: 'POST',
+        headers: { 'X-Api-Key': 'synthetic-key' },
+        body: { text: 'synthetic line' },
+      });
+      assert.deepEqual(payload, { ok: true }, 'a normal HTTPS 200 still parses');
+      assert.equal(calls.length, 1, `exactly one request — no replay\n${JSON.stringify(calls)}`);
+      assert.equal(
+        calls[0].url,
+        'https://api.heygen.com/v3/voices/speech',
+        'ordinary HTTPS destination unchanged',
+      );
+      assert.equal(calls[0].opts.redirect, 'error', 'the authenticated request must refuse redirects');
+      assert.equal(calls[0].opts.method, 'POST');
+      assert.equal(calls[0].opts.headers['X-Api-Key'], 'synthetic-key');
+    });
+  });
+});
+
+test('redirect: Gemini narration POST refuses redirects; synthetic payload completes', async () => {
+  const geminiTts = path.join(REPO_ROOT, 'pack/skills/media-use/audio/scripts/lib/gemini-tts.mjs');
+  const { synthesizeGemini } = await import(pathToFileURL(geminiTts).href);
+  const calls = [];
+  const wav = Buffer.alloc(48);
+  wav.write('RIFF', 0);
+  wav.write('WAVE', 8);
+  const fetchImpl = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    return new Response(
+      JSON.stringify({
+        status: 'completed',
+        steps: [
+          {
+            type: 'model_output',
+            content: [
+              { type: 'audio', mime_type: 'audio/wav', data: wav.toString('base64') },
+            ],
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+  const result = await synthesizeGemini(
+    { text: 'synthetic narration line', wavAbs: path.join(TEMP_ROOT, 'gemini-synth.wav') },
+    {
+      fetchImpl,
+      authenticate: () => ({
+        secret: 'synthetic-gemini-key',
+        headers: { 'x-goog-api-key': 'synthetic-gemini-key' },
+      }),
+    },
+  );
+  assert.equal(result.ok, true, `synthesis completes over the mocked call\n${result.error ?? ''}`);
+  assert.equal(calls.length, 1, `exactly one request — no replay\n${JSON.stringify(calls)}`);
+  assert.equal(
+    calls[0].url,
+    'https://generativelanguage.googleapis.com/v1beta/interactions',
+    'ordinary HTTPS destination unchanged',
+  );
+  assert.equal(calls[0].opts.redirect, 'error', 'the narration POST must refuse redirects');
+  assert.equal(calls[0].opts.method, 'POST');
+  assert.equal(calls[0].opts.headers['x-goog-api-key'], 'synthetic-gemini-key');
+});
+
+test('destination: credentials, query or fragment in the base are refused without echoing them', async () => {
+  const cases = [
+    { base: 'https://user:pass@gw.example.test', secret: 'user:pass' },
+    { base: 'https://gw.example.test/api?token=super-secret-query', secret: 'super-secret-query' },
+    { base: 'https://gw.example.test/api#frag-secret', secret: 'frag-secret' },
+  ];
+  for (const { base, secret } of cases) {
+    await withEnv({ HEYGEN_API_BASE: base }, async () => {
+      const { heygenBase } = await importHeygen();
+      assert.throws(
+        () => heygenBase(),
+        (error) => {
+          const message = String(error.message);
+          assert.match(message, /plain http\(s\) origin/);
+          assert.ok(!message.includes(secret), `must not echo the configured value\n${message}`);
+          return true;
+        },
+        `must refuse: ${base}`,
+      );
+    });
+  }
+  // The ordinary gateway path prefix is untouched by the refusal.
+  await withEnv({ HEYGEN_API_BASE: 'HTTPS://Gw.Example.test/api/' }, async () => {
+    const { heygenBase } = await importHeygen();
+    assert.equal(heygenBase(), 'https://gw.example.test/api/v3');
+  });
+});
+
+// ── 5. Strict store: dangling links and truthiness-masked fields ─────────────
+
+test('strict store: dangling credential paths are unreadable, not absent', async () => {
+  // (a) The credentials file is a link whose target is gone: readFileSync's ENOENT
+  // must not read it as "no login" under strict.
+  const cfgDanglingFile = configDir('dangling-file');
+  symlinkSync(
+    path.join(cfgDanglingFile, 'gone-target'),
+    path.join(cfgDanglingFile, 'credentials'),
+  );
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgDanglingFile, HEYGEN_API_KEY: 'shell-key' }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.throws(
+      () => heygenAuthHeaders({ allowApiKeyFallback: false }),
+      /\(dangling link\)/,
+      'strict surfaces the broken store before the shell key',
+    );
+    assert.equal(heygenAuthHeaders()['X-Api-Key'], 'shell-key', 'non-strict keeps its previous answer');
+  });
+  // (b) The config dir itself is a dangling link.
+  const linkParent = mkdtempSync(path.join(TEMP_ROOT, 'cfg-parent-'));
+  const cfgDanglingDir = path.join(linkParent, 'cfg-link');
+  symlinkSync(path.join(linkParent, 'gone'), cfgDanglingDir);
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgDanglingDir, HEYGEN_API_KEY: 'shell-key' }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.throws(
+      () => heygenAuthHeaders({ allowApiKeyFallback: false }),
+      /\(dangling config dir link\)/,
+      'strict surfaces the broken config dir before the shell key',
+    );
+    assert.equal(heygenAuthHeaders()['X-Api-Key'], 'shell-key', 'non-strict keeps its previous answer');
+  });
+  // (c) Dev mode: the dev parent inside the config dir dangles.
+  const cfgDev = mkdtempSync(path.join(TEMP_ROOT, 'cfg-dev-'));
+  symlinkSync(path.join(cfgDev, 'gone-dev'), path.join(cfgDev, 'dev'));
+  await withEnv(
+    { HYPERFRAMES_CONFIG_DIR: cfgDev, HYPERFRAMES_ENV: 'dev', HEYGEN_API_KEY: 'shell-key' },
+    async () => {
+      const { heygenAuthHeaders } = await importHeygen();
+      assert.throws(
+        () => heygenAuthHeaders({ allowApiKeyFallback: false }),
+        /\(dangling config dir link\)/,
+        'strict surfaces the dangling dev parent',
+      );
+    },
+  );
+  // (d) A link to a real store stays a valid store; genuine absence still allows
+  // the explicitly selected API key.
+  const cfgLinked = configDir('linked', { oauth: { ...OAUTH, expires_at: '2099-01-01T00:00:00.000Z' } });
+  const linkHolder = mkdtempSync(path.join(TEMP_ROOT, 'cfg-linkholder-'));
+  symlinkSync(path.join(cfgLinked, 'credentials'), path.join(linkHolder, 'credentials'));
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: linkHolder }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.equal(
+      heygenAuthHeaders({ allowApiKeyFallback: false })['Authorization'],
+      'Bearer synthetic-token',
+      'a link to a real store is a valid store',
+    );
+  });
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgEmpty, HEYGEN_API_KEY: 'explicit-key' }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.equal(
+      heygenAuthHeaders({ allowApiKeyFallback: false })['X-Api-Key'],
+      'explicit-key',
+      'genuine absence still allows the explicitly selected API key',
+    );
+  });
+});
+
+test('strict store: truthiness-masked OAuth fields are refused; legacy oauth:null stays benign', async () => {
+  const cases = [
+    { label: 'numeric token', oauth: { ...OAUTH, access_token: 12345 }, expect: 'OAuth record without a valid access token' },
+    { label: 'object token', oauth: { ...OAUTH, access_token: { nested: true } }, expect: 'OAuth record without a valid access token' },
+    { label: 'whitespace token', oauth: { ...OAUTH, access_token: '   ' }, expect: 'OAuth record without a valid access token' },
+    { label: 'false expiry', oauth: { ...OAUTH, expires_at: false }, expect: 'OAuth record with an invalid expires_at' },
+    { label: 'null expiry', oauth: { ...OAUTH, expires_at: null }, expect: 'OAuth record with an invalid expires_at' },
+    { label: 'empty expiry', oauth: { ...OAUTH, expires_at: '' }, expect: 'OAuth record with an invalid expires_at' },
+    { label: 'unparsable expiry', oauth: { ...OAUTH, expires_at: 'not-a-date' }, expect: 'OAuth record with an invalid expires_at' },
+  ];
+  for (const [i, c] of cases.entries()) {
+    const cfg = configDir(`masked-${i}`, { oauth: c.oauth });
+    await withEnv({ HYPERFRAMES_CONFIG_DIR: cfg, HEYGEN_API_KEY: 'shell-key' }, async () => {
+      const { heygenAuthHeaders } = await importHeygen();
+      assert.throws(
+        () => heygenAuthHeaders({ allowApiKeyFallback: false }),
+        (error) => String(error.message).includes(`can't be read (${c.expect})`),
+        `${c.label} must be refused under strict auth`,
+      );
+    });
+  }
+  // Legacy `oauth: null` alongside a stored key: ambiguous but benign, unchanged.
+  const cfgLegacy = configDir('legacy-null', { oauth: null, api_key: 'legacy-key' });
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgLegacy }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.equal(heygenAuthHeaders({ allowApiKeyFallback: false })['X-Api-Key'], 'legacy-key');
   });
 });
 

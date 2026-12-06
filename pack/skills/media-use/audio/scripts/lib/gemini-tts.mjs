@@ -43,6 +43,9 @@ export async function synthesizeGemini(
       {
         method: "POST",
         headers: { "Content-Type": "application/json", ...auth.headers },
+        // Authenticated narration POST: a 3xx must not replay the custom key (or
+        // the narration text) to another origin — refuse the redirect outright.
+        redirect: "error",
         signal: AbortSignal.timeout(120_000),
         body: JSON.stringify({
           model,
