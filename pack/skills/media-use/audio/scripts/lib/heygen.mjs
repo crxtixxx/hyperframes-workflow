@@ -22,29 +22,52 @@ import { dirname, join, resolve } from "node:path";
 
 export const HEYGEN_BASE = "https://api.heygen.com/v3";
 
-// The v3 base every request goes to: $HEYGEN_API_BASE when a host app names its own gateway (HyperFrames Desktop
-// forwards it to HeyGen with the API key saved in its Settings), else HeyGen's public API. Plain HTTP carries the key
-// in the clear, so it needs $HEYGEN_ALLOW_HTTP=1, the heygen CLI's own rule.
-export function heygenBase() {
-  const host = process.env.HEYGEN_API_BASE?.trim().replace(/\/+$/, "");
-  if (!host) return HEYGEN_BASE;
-  if (host.startsWith("http://") && process.env.HEYGEN_ALLOW_HTTP !== "1")
-    throw new Error(
-      `HEYGEN_API_BASE (${host}) uses HTTP, which sends the key in plaintext. Set HEYGEN_ALLOW_HTTP=1 to allow it.`,
-    );
-  return `${host}/v3`;
+// The parsed $HEYGEN_API_BASE — the single interpretation of the destination: the request
+// base and the native/gateway classification both come from this parse, so casing or
+// normalization cannot present an HTTP destination as anything else. Null when unset.
+// Throws for a URL that is not absolute http(s): never a destination to fetch.
+function heygenApiUrl() {
+  const raw = process.env.HEYGEN_API_BASE?.trim();
+  if (!raw) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`HEYGEN_API_BASE (${raw}) is not a valid absolute URL.`);
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    throw new Error(`HEYGEN_API_BASE (${raw}) must be an http(s) URL, got ${url.protocol}.`);
+  return url;
 }
 
-// No base override, or one on HeyGen's own hosts (a canary or dev API).
+// The v3 base every request goes to: $HEYGEN_API_BASE when a host app names its own gateway (HyperFrames Desktop
+// forwards it to HeyGen with the API key saved in its Settings), else HeyGen's public API. Plain HTTP carries the key
+// in the clear, so it needs $HEYGEN_ALLOW_HTTP=1, the heygen CLI's own rule — checked on the parsed protocol, so an
+// uppercase or otherwise normalized http URL cannot skip the opt-in. Rejects an unusable destination before any fetch.
+export function heygenBase() {
+  const url = heygenApiUrl();
+  if (!url) return HEYGEN_BASE;
+  const shown = url.toString().replace(/\/+$/, "");
+  if (url.protocol === "http:" && process.env.HEYGEN_ALLOW_HTTP !== "1")
+    throw new Error(
+      `HEYGEN_API_BASE (${shown}) uses HTTP, which sends the key in plaintext. Set HEYGEN_ALLOW_HTTP=1 to allow it.`,
+    );
+  return `${shown}/v3`;
+}
+
+// No base override, or one on HeyGen's own hosts (a canary or dev API). Shares heygenApiUrl's
+// parse with the request base; an invalid destination is never HeyGen's own host (and the
+// request path rejects it before fetching).
 function heygenOwnBase() {
-  const host = process.env.HEYGEN_API_BASE?.trim();
-  if (!host) return true;
+  let url;
   try {
-    const name = new URL(host).hostname;
-    return name === "heygen.com" || name.endsWith(".heygen.com");
+    url = heygenApiUrl();
   } catch {
     return false;
   }
+  if (!url) return true;
+  const name = url.hostname;
+  return name === "heygen.com" || name.endsWith(".heygen.com");
 }
 
 // A host gateway: the host pointed the API base away from HeyGen and set the key that base accepts. It pays for every
@@ -108,9 +131,18 @@ function inheritProjectKeyOrigins() {
   } catch {
     return;
   }
-  for (const name of [...GEMINI_CREDENTIALS, "ELEVENLABS_API_KEY"]) {
+  for (const name of [
+    ...GEMINI_CREDENTIALS,
+    "ELEVENLABS_API_KEY",
+    "HEYGEN_API_KEY",
+    "HYPERFRAMES_API_KEY",
+  ]) {
     const dir = origins?.[name];
-    if (typeof dir === "string" && process.env[name] && !projectEnvValues.has(name))
+    const set = projectEnvValues.get(name);
+    // Re-record when no record exists or the existing one no longer describes the
+    // environment (its value changed since); a record that still matches — e.g. one
+    // a previous .env load made — is kept as-is.
+    if (typeof dir === "string" && process.env[name] && (!set || set.val !== process.env[name]))
       projectEnvValues.set(name, { val: process.env[name], dir });
   }
 }
@@ -209,6 +241,23 @@ export function loadEnvFromDir(startDir) {
   yieldProjectProviderKeys();
 }
 
+// Release provenance-marked values before a selected .env's values are added: a value the
+// record ties to a different .env directory (compared canonically, via realFolder) is
+// another project's — drop it instead of letting it stand in for a personal or saved
+// credential. A value recorded to the selected directory, and any env var with no
+// recorded origin (the person's own), is kept. With no selected directory (keepReal
+// null) every recorded value is foreign and goes, rather than being read as personal.
+function releaseOtherProjectValues(keepReal) {
+  for (const [name, set] of projectEnvValues) {
+    // The environment no longer holds the recorded value, so what it holds now is not
+    // the record's project key: personal, keep.
+    if (process.env[name] !== set.val) continue;
+    if (keepReal !== null && realFolder(set.dir) === keepReal) continue;
+    delete process.env[name];
+    projectEnvValues.delete(name);
+  }
+}
+
 function loadFirstEnvFile(startDir) {
   const yielded = inheritedYieldedKeys();
   const start = resolve(startDir);
@@ -217,6 +266,7 @@ function loadFirstEnvFile(startDir) {
     const text = envFileText(join(dir, ".env"));
     if (text != null) {
       const real = realFolder(dir);
+      releaseOtherProjectValues(real);
       for (const raw of text.split("\n")) {
         let line = raw.trim();
         if (!line || line.startsWith("#")) continue;
@@ -242,6 +292,9 @@ function loadFirstEnvFile(startDir) {
     if (parent === dir) break;
     dir = parent;
   }
+  // No .env anywhere in the window: every provenance-marked value belongs to some other
+  // project — discard it rather than treating a foreign project's key as personal.
+  releaseOtherProjectValues(null);
 }
 
 // → { headers } | { expired: true, foreign? } | null. Never throws.
@@ -288,7 +341,7 @@ function resolveCredential({ allowApiKeyFallback = true } = {}) {
   if (accessToken) return { headers: { Authorization: `Bearer ${accessToken}` } };
   const envNames = ["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"].filter((name) => process.env[name]);
   const shellName = envNames.find((name) => projectKeyDir(name) === undefined);
-  const stored = storedCredential();
+  const stored = storedCredential({ strict: !allowApiKeyFallback });
   // A live login wins over a shell key; an expired, foreign or unreadable store gives way only to a shell key.
   if (stored?.headers && "Authorization" in stored.headers) return stored;
   // Strict TTS: the saved session is the credential its own diagnostic describes — never a shell API key.
@@ -307,7 +360,10 @@ function resolveCredential({ allowApiKeyFallback = true } = {}) {
 }
 
 // The credential saved in ~/.hyperframes/credentials: { headers } | { expired: true, foreign? } | { unreadable } | null.
-function storedCredential() {
+// `strict` (narration TTS) additionally reports an OAuth record that is present but damaged — no usable token string,
+// or a supplied expiry that does not parse — as { unreadable } so its diagnostic surfaces before any API-key
+// fallback; non-strict keeps its previous answers, and a store with no OAuth record at all is untouched.
+function storedCredential({ strict = false } = {}) {
   const root = process.env.HYPERFRAMES_CONFIG_DIR || join(homedir(), ".hyperframes");
   const file = join(root, ...(process.env.HYPERFRAMES_ENV === "dev" ? ["dev"] : []), "credentials");
   let raw;
@@ -327,6 +383,24 @@ function storedCredential() {
     return { unreadable: { file, code: "not valid JSON" } };
   }
   const oauth = cred.oauth;
+  // Strict narration: an OAuth record the login explicitly wrote but that carries no usable
+  // token, or a supplied expiry that does not parse, is damaged — its own diagnostic must
+  // surface before any API-key fallback instead of the record falling through to one. An
+  // expiry field that is absent entirely keeps its previous answer.
+  if (strict && oauth !== undefined && oauth !== null) {
+    const token = oauth.access_token;
+    const hasToken = typeof token === "string" && token.length > 0;
+    const badExpiry = Boolean(oauth.expires_at) && Number.isNaN(new Date(oauth.expires_at).getTime());
+    if (!hasToken || badExpiry)
+      return {
+        unreadable: {
+          file,
+          code: !hasToken
+            ? "OAuth record without a valid access token"
+            : "OAuth record with an invalid expires_at",
+        },
+      };
+  }
   if (oauth?.access_token) {
     const expectedClient = process.env.HYPERFRAMES_OAUTH_CLIENT_ID || "Zg3LF4FCLoeJoGs2YqMtZ17g";
     const expectedTokenEndpoint =
