@@ -2,7 +2,7 @@
 import { parseArgs } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import {
-  chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, stat, writeFile,
+  chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, stat, writeFile,
 } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
 import os from 'node:os';
@@ -183,11 +183,15 @@ async function writeReceipt(root, digest) {
     `${JSON.stringify({ version: VERSION, digest }, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
 }
 
+// Returns the verified full-tree digest of an owned, unmodified directory,
+// or null when the directory is missing; callers reuse the digest instead of
+// hashing the same tree again. Unowned, edited, invalid, or wrong-typed stock
+// still throws with the same messages.
 async function assertOwnedAndUnmodified(dir) {
   await assertNoSymlinkComponents(dir);
   let info;
   try { info = await lstat(dir); } catch (error) {
-    if (error.code === 'ENOENT') return false;
+    if (error.code === 'ENOENT') return null;
     throw error;
   }
   if (!info.isDirectory()) fail(`Refusing to overwrite non-directory install target: ${dir}`);
@@ -202,7 +206,7 @@ async function assertOwnedAndUnmodified(dir) {
   }
   const actual = await treeDigest(dir);
   if (actual !== receipt.digest) fail(`Refusing to overwrite manually modified install: ${dir}`);
-  return true;
+  return actual;
 }
 
 async function assertNoPortableNameCollision(parent, name) {
@@ -295,17 +299,37 @@ async function prepareSource({ source, repo }) {
   if (source === 'cache') {
     const root = await bootstrapRoot();
     const cachePack = path.join(root, '.cache', 'pack');
-    // Missing-cache guard first: reports without creating any home directories.
-    await assertCachedPackDirectory(cachePack);
+    const opencode = path.dirname(path.dirname(root));
+    const journalPath = path.join(opencode, JOURNAL_NAME);
+    const pendingRecovery = () => `A pending interrupted-install recovery exists at ${journalPath}; `
+      + 'rerun the installer mode that was interrupted to roll it back before using this cache.';
+    // Missing-cache guard first: reports without creating any home
+    // directories. A cache that is only missing because an interrupted
+    // transaction still has to be rolled back reports that pending state
+    // instead of pointing at a fresh bootstrap.
+    try {
+      await assertNoSymlinkComponents(cachePack, { allowMissing: false });
+      const info = await lstat(cachePack);
+      if (info.isSymbolicLink() || !info.isDirectory()) fail('Cached pack is not a regular directory.');
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        if (await activePlanExists(opencode)) fail(pendingRecovery());
+        fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer option 3 to populate it.`);
+      }
+      throw error;
+    }
     // The same exclusive lock installBootstrap takes for the bootstrap tree
     // (two levels above the skill root), so a concurrent refresh cannot swap
     // the cache between the guards, the copy, and the verification. Holding
     // it also freezes the mode and empty-directory metadata that the
     // version-1 receipt does not hash.
-    const opencode = path.dirname(path.dirname(root));
     const release = await writeExclusiveLock(opencode);
     let snapshotTemp;
     try {
+      // Refuse an active transaction of either kind before any snapshot:
+      // never stage from a possibly half-written cache, an uncommitted
+      // bootstrap tree, or anything a pending recovery still has to restore.
+      if (await activePlanExists(opencode)) fail(pendingRecovery());
       // Recheck the symlink and regular-directory guards under the lock,
       // immediately before copying, so nothing can change between check and
       // copy. The original cache is never read again after the release.
@@ -316,8 +340,11 @@ async function prepareSource({ source, repo }) {
       // skill bytes all come from this one generation from here on.
       snapshotTemp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hyperframes-cache-')));
       const snapshot = path.join(snapshotTemp, 'bootstrap');
-      await copyTree(root, snapshot);
       try {
+        // Structural copy errors join the cache-specific verification message
+        // (underlying error preserved in Details); the outer catch still
+        // appends the retained snapshot path.
+        await copyTree(root, snapshot);
         await assertOwnedAndUnmodified(snapshot);
         const snapshotPack = path.join(snapshot, '.cache', 'pack');
         await assertNoSymlinkComponents(snapshotPack, { allowMissing: false });
@@ -443,28 +470,158 @@ async function bootstrapRoot(home = os.homedir()) {
     '.opencode', 'skills', 'install-hyperframes-skills');
 }
 
-async function writeExclusiveLock(opencodeDir) {
-  const lock = path.join(opencodeDir, '.hyperframes-install.lock');
-  const token = `${process.pid}-${randomUUID()}`;
-  let handle;
+// --- Recoverable atomic owner-directory lock ---------------------------------
+// The lock at `.hyperframes-install.lock` is a non-empty directory carrying an
+// `owner` record. Acquisition stages a unique candidate beside the archives in
+// `.hyperframes-install-recovery` and publishes it with one atomic rename, so
+// a lock is never observed empty, an existing non-empty lock or a legacy file
+// can never be replaced (old installers still hit EEXIST on the directory),
+// and a verified-dead owner is archived to a deterministic path that a second
+// stale breaker cannot overwrite.
+
+const LOCK_NAME = '.hyperframes-install.lock';
+const RECOVERY_NAME = '.hyperframes-install-recovery';
+// Bounded retries for read races: the lock can vanish or change between the
+// lstat, the owner read, and the rename.
+const LOCK_ACQUIRE_ATTEMPTS = 4;
+// Owner records are exactly what this installer publishes: a positive safe
+// integer PID, a hyphen, a randomUUID() v4 value, and a trailing newline.
+const LOCK_OWNER_PATTERN =
+  /^([1-9][0-9]*)-([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\n$/u;
+
+function parseLockOwner(text) {
+  const match = LOCK_OWNER_PATTERN.exec(text);
+  if (!match) return null;
+  const pid = Number(match[1]);
+  if (!Number.isSafeInteger(pid)) return null;
+  return { pid, token: `${match[1]}-${match[2]}` };
+}
+
+// Reads the owner record through regular-file and symlink guards. Returns
+// { retry: true } when the lock vanished or changed under us (read race),
+// { owner } when parsed, and fails with an actionable message for a
+// non-regular or malformed record.
+async function readLockOwner(lock, recovery) {
+  let bytes;
   try {
-    handle = await open(lock, 'wx', 0o600);
-    await handle.writeFile(`${token}\n`);
-    return async () => {
-      await handle.close();
-      // Archive only our own lock; never delete it or touch a competing lock.
-      const current = await readFile(lock, 'utf8').catch(() => '');
-      if (current === `${token}\n`) {
-        const recovery = path.join(opencodeDir, '.hyperframes-install-recovery');
-        await ensureDir(recovery);
-        await rename(lock, path.join(recovery, `lock-${token}.archive`));
-      }
-    };
+    bytes = await readRegularFile(path.join(lock, 'owner'));
   } catch (error) {
-    if (handle) await handle.close().catch(() => {});
-    if (error.code === 'EEXIST') fail(`Another install may be running (or an interrupted lock exists): ${lock}. Verify no install is active, then archive the stale lock under .hyperframes-install-recovery to recover.`);
-    throw error;
+    // ENOENT: lock archived mid-read; ENOTDIR: lock path is no longer a
+    // directory. Both are races for the caller to retry, not lock content.
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { retry: true };
+    fail(`The lock at ${lock} has a non-regular owner record and will not be followed; after confirming its owner is stopped, archive it under ${recovery} to recover.`);
   }
+  const owner = parseLockOwner(bytes.toString('utf8'));
+  if (!owner) {
+    fail(`The lock at ${lock} has a malformed owner record; after confirming its owner is stopped, archive the directory under ${recovery} to recover.`);
+  }
+  return { owner };
+}
+
+// Only ESRCH proves the owner is gone. EPERM means the process exists but is
+// not ours to signal, and any unknown error (including PID-range errors)
+// counts as busy too: permission problems are never treated as dead, and a
+// reused PID conservatively blocks.
+function lockOwnerState(pid) {
+  try {
+    process.kill(pid, 0);
+    return 'live';
+  } catch (error) {
+    return error.code === 'ESRCH' ? 'dead' : 'busy';
+  }
+}
+
+// Archives a verified-dead lock to the deterministic recovery path. The
+// archive is non-empty, so a second stale breaker can never overwrite an
+// archive that a new holder already produced from it. Returns normally when
+// the caller should retry acquisition (a legitimate race); fails with both
+// paths when the state cannot be explained.
+async function archiveDeadLock(lock, recovery, expectedToken) {
+  // Recheck the owner token immediately before renaming: the lock may have
+  // been replaced by a new holder since it was inspected.
+  const current = await readLockOwner(lock, recovery);
+  if (current.retry || current.owner.token !== expectedToken) return;
+  const archive = path.join(recovery, `lock-${current.owner.token}.archive`);
+  try {
+    await rename(lock, archive);
+    return;
+  } catch {
+    // rename error codes vary by platform: inspect the actual paths instead
+    // of assuming EEXIST/ENOTEMPTY.
+    const lockExists = await lstat(lock).then(() => true, () => false);
+    if (!lockExists) return; // moved by another breaker or release: retry
+    const archiveExists = await lstat(archive).then(() => true, () => false);
+    if (archiveExists) return; // another breaker archived this token: retry
+    fail(`Could not archive the stale lock at ${lock} to ${archive}; archive it manually to recover.`);
+  }
+}
+
+// Releases only a lock that still carries this owner's exact token, reusing
+// the same deterministic archive path the stale breaker would pick; a lock we
+// no longer own is never touched, and nothing is deleted.
+function makeLockRelease(lock, recovery, token) {
+  return async () => {
+    const current = await readLockOwner(lock, recovery).catch(() => ({ retry: true }));
+    if (current.retry || current.owner?.token !== token) return;
+    await ensureDir(recovery);
+    await rename(lock, path.join(recovery, `lock-${token}.archive`));
+  };
+}
+
+async function writeExclusiveLock(opencodeDir) {
+  const lock = path.join(opencodeDir, LOCK_NAME);
+  const recovery = path.join(opencodeDir, RECOVERY_NAME);
+  const token = `${process.pid}-${randomUUID()}`;
+  // The recovery root doubles as candidate staging; ensureDir validates it.
+  await ensureDir(recovery);
+  // The candidate carries its owner record before publication: the rename
+  // below publishes a non-empty lock directory atomically. A refused
+  // acquisition leaves only this unique candidate in recovery staging.
+  const candidate = path.join(recovery, `lock-candidate-${randomUUID()}`);
+  await mkdir(candidate, { mode: 0o700 });
+  await writeFile(path.join(candidate, 'owner'), `${token}\n`, { flag: 'wx', mode: 0o600 });
+  for (let attempt = 0; attempt < LOCK_ACQUIRE_ATTEMPTS; attempt++) {
+    try {
+      await rename(candidate, lock);
+      return makeLockRelease(lock, recovery, token);
+    } catch {
+      // rename error codes differ across platforms: inspect the lock itself.
+      let info;
+      try {
+        info = await lstat(lock);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue; // vanished: retry the rename
+        throw error;
+      }
+      if (info.isSymbolicLink()) {
+        fail(`The lock at ${lock} is a symlink and will not be followed; after confirming any owner is stopped, archive it under ${recovery} to recover.`);
+      }
+      if (info.isFile()) {
+        // Legacy file lock from an older installer: never replaced and never
+        // auto-recovered; it can be archived only after confirming that its
+        // owner is stopped.
+        const legacy = await readRegularFile(lock).then(
+          (bytes) => parseLockOwner(bytes.toString('utf8')),
+          () => null,
+        );
+        fail(`A legacy file lock at ${lock}${legacy ? ` (owner ${legacy.token})` : ''} cannot be replaced or recovered automatically; after confirming its owner is stopped, archive the file under ${recovery} to recover.`);
+      }
+      if (!info.isDirectory()) {
+        fail(`The lock at ${lock} is neither a lock directory nor a legacy file; archive it under ${recovery} to recover.`);
+      }
+      const read = await readLockOwner(lock, recovery);
+      if (read.retry) continue;
+      if (lockOwnerState(read.owner.pid) !== 'dead') {
+        // Live (or EPERM/unknown) owner: keep the established busy prefix
+        // that the overlap test matches, but point at rerunning after the
+        // owner stops — new-style locks recover on their own, so manual
+        // archival is not the path for them.
+        fail(`Another install may be running: ${lock}. Rerun this installer after the lock owner stops.`);
+      }
+      await archiveDeadLock(lock, recovery, read.owner.token);
+    }
+  }
+  fail(`The lock at ${lock} kept changing while acquiring; retry once no other installer is active. Candidate staged at ${candidate}.`);
 }
 
 async function copyTree(source, dest) {
@@ -486,6 +643,421 @@ async function copyTree(source, dest) {
   }
 }
 
+// --- Persistent install transaction (DA-002) --------------------------------
+// A write install publishes an active journal,
+// `.hyperframes-install-transaction.json`, in its target .opencode before the
+// first live rename. The journal stores only basenames and content
+// fingerprints; every path is derived from the current .opencode and the
+// validated kind. The next invocation for the same destination rolls an
+// interrupted transaction back under the exclusive lock before it fetches or
+// validity-checks any requested source, then continues.
+
+const JOURNAL_NAME = '.hyperframes-install-transaction.json';
+const PLAN_VERSION = 1;
+const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+const PLAN_PREFIX = {
+  project: { scratch: '.hyperframes-stage-', backup: '.hyperframes-backup-' },
+  bootstrap: { scratch: '.hyperframes-bootstrap-stage-', backup: '.hyperframes-bootstrap-backup-' },
+};
+const BOOTSTRAP_ENTRY_ID = 'install-hyperframes-skills';
+
+function sha256Hex(buffer) {
+  return createHash('sha256').update(buffer).digest('hex');
+}
+
+// Journal validation: basenames only (never absolute paths), the strict
+// scratch/backup prefix plus a canonical UUID for the kind, allowed unique
+// IDs, digest shapes, and old !== next. Anything malformed is rejected with
+// the journal path so a human can inspect it and restore consistency.
+function validatePlan(raw, journalPath) {
+  const reject = (why) => fail(`Interrupted-install journal at ${journalPath} is invalid (${why}). `
+    + 'Inspect it, restore the recorded bytes and directories, then rerun the installer; the journal is kept.');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) reject('not an object');
+  if (raw.version !== PLAN_VERSION) reject(`unsupported version ${JSON.stringify(raw.version)}`);
+  const kind = raw.kind;
+  if (kind !== 'project' && kind !== 'bootstrap') reject(`unknown kind ${JSON.stringify(raw.kind)}`);
+  const prefixes = PLAN_PREFIX[kind];
+  const checkBasename = (value, prefix, label) => {
+    if (typeof value !== 'string' || value !== path.basename(value)) reject(`${label} must be a basename`);
+    if (!value.startsWith(prefix) || !UUID_PATTERN.test(value.slice(prefix.length))) {
+      reject(`${label} must use the ${prefix}<uuid> format`);
+    }
+  };
+  checkBasename(raw.scratch, prefixes.scratch, 'scratch');
+  checkBasename(raw.backup, prefixes.backup, 'backup');
+  if (!Array.isArray(raw.entries) || raw.entries.length === 0) reject('entries must be a nonempty array');
+  if (kind === 'bootstrap' && raw.entries.length !== 1) reject('a bootstrap plan has exactly one entry');
+  const seen = new Set();
+  const entries = raw.entries.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) reject(`entry ${index} is not an object`);
+    const { id, old, next, dev, ino } = entry;
+    if (typeof id !== 'string') reject(`entry ${index} has no id`);
+    if (kind === 'bootstrap') {
+      if (id !== BOOTSTRAP_ENTRY_ID) reject(`entry ${index} must be ${BOOTSTRAP_ENTRY_ID}`);
+    } else if (id !== 'AGENTS.md' && !ALLOWED_IDS.has(id)) {
+      reject(`entry ${index} has unsupported id ${JSON.stringify(id)}`);
+    }
+    if (seen.has(id)) reject(`duplicate id ${JSON.stringify(id)}`);
+    seen.add(id);
+    if (old !== null && (typeof old !== 'string' || !SHA256_PATTERN.test(old))) {
+      reject(`entry ${index} has an invalid old fingerprint`);
+    }
+    if (typeof next !== 'string' || !SHA256_PATTERN.test(next)) {
+      reject(`entry ${index} has an invalid next fingerprint`);
+    }
+    if (old === next) reject(`entry ${index} has identical old and next fingerprints`);
+    // The guide entry alone carries the staged file's identity, recorded as
+    // decimal digit strings from lstat({bigint:true}); it is validated
+    // strictly and no other entry type may carry it.
+    if (id === 'AGENTS.md') {
+      if (typeof dev !== 'string' || !/^[0-9]+$/u.test(dev)) reject(`entry ${index} has an invalid stage dev identity`);
+      if (typeof ino !== 'string' || !/^[0-9]+$/u.test(ino)) reject(`entry ${index} has an invalid stage ino identity`);
+    } else if (dev !== undefined || ino !== undefined) {
+      reject(`entry ${index} must not carry a stage identity`);
+    }
+    return { id, old, next, dev, ino };
+  });
+  return { version: PLAN_VERSION, kind, scratch: raw.scratch, backup: raw.backup, entries };
+}
+
+// Directory fingerprints require a valid owned receipt with a matching full
+// digest; guide fingerprints are the SHA-256 of the exact regular-file bytes.
+// A missing target fingerprints as null; unowned, edited, symlinked, or
+// wrong-typed stock throws instead of yielding a digest, so a stored digest
+// alone is never trusted.
+async function planFingerprint(target, directory) {
+  if (directory) return assertOwnedAndUnmodified(target);
+  const bytes = await readRegularFile(target, true);
+  return bytes ? sha256Hex(bytes) : null;
+}
+
+// Live and backup locations derive from the current .opencode and the
+// validated kind; the journal itself never carries a path.
+function planTargets(plan, opencode, id) {
+  const live = id === 'AGENTS.md'
+    ? path.join(path.dirname(opencode), 'AGENTS.md')
+    : path.join(opencode, 'skills', id);
+  return { live, backup: path.join(opencode, plan.backup, id), directory: id !== 'AGENTS.md' };
+}
+
+async function activePlanExists(opencode) {
+  const info = await lstat(path.join(opencode, JOURNAL_NAME)).catch(
+    (error) => (error.code === 'ENOENT' ? null : Promise.reject(error)),
+  );
+  return info !== null;
+}
+
+// rename onto a destination that must not exist yet: an existing record is
+// never replaced, and the failure names both paths.
+async function renameToAbsent(source, destination, label) {
+  const existing = await lstat(destination).catch(
+    (error) => (error.code === 'ENOENT' ? null : Promise.reject(error)),
+  );
+  if (existing) {
+    fail(`${label} already exists at ${destination}; refusing to replace it. `
+      + 'Inspect it, restore a consistent state, then rerun the installer; the active journal is kept.');
+  }
+  await rename(source, destination);
+}
+
+// Publishes the active journal atomically: an exclusive temp file inside the
+// staging scratch, then a rename onto the known-absent journal path while the
+// caller holds the exclusive lock. The plan is validated before publication.
+async function savePlan(opencode, scratch, plan) {
+  const journalPath = path.join(opencode, JOURNAL_NAME);
+  validatePlan(plan, journalPath);
+  const existing = await lstat(journalPath).catch(
+    (error) => (error.code === 'ENOENT' ? null : Promise.reject(error)),
+  );
+  if (existing) {
+    fail(`An interrupted-install journal already exists at ${journalPath}; refusing to publish a second plan over it. `
+      + 'Inspect it, restore consistent state, then rerun the installer.');
+  }
+  const temp = path.join(scratch, `.hyperframes-plan-${randomUUID()}.json`);
+  await writeFile(temp, `${JSON.stringify(plan, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  await renameToAbsent(temp, journalPath, 'Active install journal');
+}
+
+// Rolls the active transaction back to its preserved fingerprints and archives
+// the journal as rolled-back-transaction.json. Assumes the caller holds the
+// exclusive lock. Three phases: every directory entry is fingerprinted with
+// the exact ownership/backup checks first, then the guide gets its own
+// decision rules (its live name is never overwritten), and only then do the
+// mutations run — directories in reverse promotion order, the guide last.
+// The scratch is schema-validated but need not exist, because rollback never
+// reads staged content; the required backup directory is verified. Per-entry
+// mutations recheck their live and backup state again, so an interruption
+// between moves stays restartable.
+async function recoverPending(opencode, expectedKind) {
+  const journalPath = path.join(opencode, JOURNAL_NAME);
+  const bytes = await readRegularFile(journalPath, true);
+  if (!bytes) return false; // already recovered by a concurrent lock holder
+  let raw;
+  try {
+    raw = JSON.parse(bytes.toString('utf8'));
+  } catch {
+    fail(`Interrupted-install journal at ${journalPath} is not valid JSON. `
+      + 'Inspect it, restore the recorded state, then rerun the installer; the journal is kept.');
+  }
+  const plan = validatePlan(raw, journalPath);
+  // The interrupted transaction must be rolled back by the same kind of
+  // install that started it, never applied across kinds in a shared .opencode.
+  if (plan.kind !== expectedKind) {
+    fail(`Interrupted-install journal at ${journalPath} was started by a ${plan.kind} install, not ${expectedKind}. `
+      + 'Rerun the same kind of install that was interrupted to roll it back; the journal is kept.');
+  }
+  const scratch = path.join(opencode, plan.scratch);
+  const backup = path.join(opencode, plan.backup);
+  let backupInfo;
+  try {
+    backupInfo = await lstat(backup);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      fail(`Interrupted-install backup is missing at ${backup}. `
+        + `Restore the directory, then rerun the installer; the journal is kept at ${journalPath}.`);
+    }
+    throw error;
+  }
+  if (backupInfo.isSymbolicLink() || !backupInfo.isDirectory()) {
+    fail(`Interrupted-install backup at ${backup} is not a regular directory. `
+      + `Fix or restore the expected directory, then rerun the installer; the journal is kept at ${journalPath}.`);
+  }
+  await assertNoSymlinkComponents(backup, { allowMissing: false });
+  const conflict = (error, target) => fail(
+    `Interrupted-install recovery refused at ${target}: ${error.message} `
+      + `Restore the expected bytes (stage ${scratch}, backup ${backup}), then rerun the installer; the journal remains at ${journalPath}.`,
+  );
+  // Phase 1 — directory entries: exact ownership and backup checks, all
+  // prefighted before any mutation.
+  const dirEntries = plan.entries.filter((entry) => entry.id !== 'AGENTS.md');
+  const dirDecisions = [];
+  for (const entry of dirEntries) {
+    const { live, backup: backupPath, directory } = planTargets(plan, opencode, entry.id);
+    let liveFp;
+    try {
+      liveFp = await planFingerprint(live, directory);
+    } catch (error) {
+      conflict(error, live);
+    }
+    let decision;
+    if (liveFp === entry.old) {
+      decision = 'none'; // already preserved (old null + missing included)
+    } else if (liveFp === null && entry.old !== null) {
+      decision = 'restore';
+    } else if (liveFp === entry.next) {
+      decision = 'replace';
+    } else {
+      fail(`Interrupted-install recovery found an unexpected state at ${live}; refusing to modify it. `
+        + `Restore the expected bytes (stage ${scratch}, backup ${backup}), then rerun the installer; the journal remains at ${journalPath}.`);
+    }
+    if (decision !== 'none' && entry.old !== null) {
+      let backupFp;
+      try {
+        backupFp = await planFingerprint(backupPath, directory);
+      } catch (error) {
+        conflict(error, backupPath);
+      }
+      if (backupFp !== entry.old) {
+        fail(`Interrupted-install recovery needs the preserved state of ${entry.id} at ${backupPath}, but it is missing or differs; refusing to modify ${live}. `
+          + `Restore the expected bytes (stage ${scratch}, backup ${backup}), then rerun the installer; the journal remains at ${journalPath}.`);
+      }
+    }
+    dirDecisions.push({ entry, live, backup: backupPath, directory, decision });
+  }
+  const allSkillsOld = dirDecisions.every((item) => item.decision === 'none');
+  // Phase 2 — the guide, when the plan has one, with its own rules.
+  const guideEntry = plan.entries.find((entry) => entry.id === 'AGENTS.md');
+  const notes = [];
+  let guideDecision = null;
+  if (guideEntry) {
+    guideDecision = await preflightGuide(plan, opencode, guideEntry, { allSkillsOld, scratch, backup, journalPath, notes });
+  }
+  // Phase 3 — mutations: directories first (reverse of promotion), then the
+  // guide last.
+  for (const { entry, live, backup: backupPath, directory, decision } of [...dirDecisions].reverse()) {
+    let liveFp;
+    try {
+      liveFp = await planFingerprint(live, directory);
+    } catch (error) {
+      conflict(error, live);
+    }
+    const expected = decision === 'none' ? entry.old : decision === 'restore' ? null : entry.next;
+    if (liveFp !== expected) {
+      fail(`Interrupted-install recovery found ${live} changed again; nothing further was modified. `
+        + `Restore consistent state, then rerun the installer to continue; the journal remains at ${journalPath}.`);
+    }
+    if (decision !== 'none' && entry.old !== null) {
+      let backupFp;
+      try {
+        backupFp = await planFingerprint(backupPath, directory);
+      } catch (error) {
+        conflict(error, backupPath);
+      }
+      if (backupFp !== entry.old) {
+        fail(`Interrupted-install recovery found the preserved state of ${entry.id} at ${backupPath} changed; nothing further was modified. `
+          + `Restore consistent state, then rerun the installer to continue; the journal remains at ${journalPath}.`);
+      }
+    }
+    if (decision === 'replace') {
+      await rename(live, path.join(backup, `failed-${entry.id}-${randomUUID()}`));
+      if (entry.old !== null) await rename(backupPath, live);
+    } else if (decision === 'restore') {
+      await rename(backupPath, live);
+    }
+  }
+  if (guideDecision) await mutateGuide(guideDecision, { scratch, backup, journalPath });
+  await renameToAbsent(journalPath, path.join(backup, 'rolled-back-transaction.json'), 'Rolled-back transaction record');
+  for (const note of notes) console.log(note);
+  console.log(`Rolled back an interrupted install; preserved state restored. Recovery artifacts retained under ${backup}.`);
+  return true;
+}
+
+// Guide preflight: decides without mutating how the guide returns to its
+// preserved state. The recorded stage identity {dev, ino} is the same-inode
+// proof of our own hard-linked publication, valid even if the staged name is
+// gone; a live file with matching bytes on another inode is a concurrent
+// creation and is never treated as ours. Never overwrites the live name.
+async function preflightGuide(plan, opencode, entry, context) {
+  const { allSkillsOld, scratch, backup, journalPath, notes } = context;
+  const { live, backup: captured } = planTargets(plan, opencode, entry.id);
+  const refuse = (why) => fail(
+    `Interrupted-install recovery cannot restore the guide at ${live}: ${why}. `
+      + `The concurrent state is preserved (live ${live}, captured ${captured}; stage ${scratch}, backup ${backup}); `
+      + `restore consistent bytes, then rerun the installer; the journal remains at ${journalPath}.`,
+  );
+  const liveFp = await planFingerprint(live, false);
+  const capturedFp = await planFingerprint(captured, false);
+  if (liveFp === entry.old) return { entry, live, captured, action: 'none' };
+  if (liveFp === null) {
+    if (entry.old === null) return { entry, live, captured, action: 'none' };
+    if (capturedFp === null) {
+      refuse(`the prior guide was moved to ${captured} but that file is missing`);
+    }
+    if (capturedFp === entry.old) return { entry, live, captured, action: 'restore-link', required: entry.old };
+    if (allSkillsOld) {
+      // A concurrent save just before the capture: this actual file is what
+      // was live, so restoration puts it back unchanged.
+      notes.push(`The concurrent guide change captured at ${captured} was preserved and restored; only the interrupted install's own work was rolled back.`);
+      return { entry, live, captured, action: 'restore-link', required: capturedFp };
+    }
+    refuse(`the captured guide at ${captured} does not match the preserved bytes and some skills are not at their preserved state`);
+  }
+  const liveInfo = await lstat(live, { bigint: true });
+  const ours = String(liveInfo.dev) === entry.dev && String(liveInfo.ino) === entry.ino;
+  if (liveFp === entry.next && ours) {
+    if (entry.old !== null) {
+      if (capturedFp !== entry.old) {
+        refuse(`the published guide must be parked, but the captured guide at ${captured} does not match the preserved bytes`);
+      }
+      return { entry, live, captured, action: 'park-restore', required: entry.old };
+    }
+    return { entry, live, captured, action: 'park-restore', required: null };
+  }
+  // Live exists but is not our publication: unrelated bytes, or matching
+  // bytes on an independently created inode.
+  if (allSkillsOld) {
+    notes.push(`The concurrent guide at ${live} was preserved untouched; only the interrupted install's own work was rolled back.`);
+    return { entry, live, captured, action: 'close-keep' };
+  }
+  refuse(`the live guide is not the recorded state while some skills are not at their preserved state`);
+}
+
+// Guide mutation, run after every directory mutation. Every live write is an
+// atomic no-replace hard link or an atomic move of our own verified object;
+// an unexpected state stops with the journal retained and both copies
+// preserved.
+async function mutateGuide(decision, context) {
+  const { entry, live, captured, action, required } = decision;
+  const { scratch, backup, journalPath } = context;
+  const stop = (why) => fail(
+    `Interrupted-install recovery stopped at the guide: ${why}. `
+      + `Both copies are preserved (live ${live}, captured ${captured}; stage ${scratch}, backup ${backup}); `
+      + `restore consistent bytes, then rerun the installer; the journal remains at ${journalPath}.`,
+  );
+  if (action === 'none' || action === 'close-keep') return;
+  if (action === 'restore-link') {
+    if ((await planFingerprint(live, false)) !== null) stop(`a new guide appeared at ${live} while restoring`);
+    if ((await planFingerprint(captured, false)) !== required) stop(`the captured guide at ${captured} changed`);
+    try {
+      await link(captured, live);
+    } catch (error) {
+      if (error.code === 'EEXIST') stop(`an existing guide at ${live} cannot be overwritten`);
+      throw error;
+    }
+    return;
+  }
+  // park-restore: move our own verified publication aside, confirm the parked
+  // object is still the one we checked, then restore the preserved bytes by
+  // a no-replace link when there are any.
+  const liveFp = await planFingerprint(live, false);
+  const liveInfo = liveFp === null ? null : await lstat(live, { bigint: true });
+  const ours = liveInfo !== null
+    && String(liveInfo.dev) === entry.dev && String(liveInfo.ino) === entry.ino;
+  if (liveFp !== entry.next || !ours) stop(`the published guide at ${live} changed`);
+  if (required !== null && (await planFingerprint(captured, false)) !== required) {
+    stop(`the captured guide at ${captured} changed`);
+  }
+  const parked = path.join(backup, `failed-AGENTS.md-${randomUUID()}`);
+  await renameToAbsent(live, parked, 'Parked guide');
+  const parkedInfo = await lstat(parked, { bigint: true });
+  const parkedFp = await planFingerprint(parked, false);
+  const intact = parkedFp === entry.next
+    && String(parkedInfo.dev) === entry.dev && String(parkedInfo.ino) === entry.ino;
+  if (!intact) {
+    // The parked object changed after the check: keep it; put the actual
+    // object back no-replace when live is absent, otherwise keep both.
+    if ((await planFingerprint(live, false)) === null) {
+      try {
+        await link(parked, live);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+    }
+    stop(`the parked guide at ${parked} changed after it was checked`);
+  }
+  if (required !== null) {
+    try {
+      await link(captured, live);
+    } catch (error) {
+      if (error.code === 'EEXIST') stop(`an existing guide at ${live} cannot be overwritten`);
+      throw error;
+    }
+  }
+}
+
+// Early entry point: when — and only when — an active plan exists, take the
+// exclusive lock and roll it back before the caller fetches or inspects any
+// source. Without a plan nothing is created: no home, project, or lock dirs.
+async function recoverAbandonedTransaction(opencode, expectedKind) {
+  if (!(await activePlanExists(opencode))) return false;
+  const release = await writeExclusiveLock(opencode);
+  try {
+    if (await activePlanExists(opencode)) await recoverPending(opencode, expectedKind);
+    return true;
+  } finally {
+    await release();
+  }
+}
+
+// The same recovery for a caller that already holds the exclusive lock.
+async function recoverUnderLock(opencode, expectedKind) {
+  if (await activePlanExists(opencode)) await recoverPending(opencode, expectedKind);
+}
+
+// Runs the standard rollback after a failed promotion and shapes the error:
+// rollback success is reported with its artifact path, rollback failure names
+// the action needed and keeps both causes. Rollback errors are never
+// swallowed.
+async function rollbackAfterFailure(opencode, backup, error, expectedKind) {
+  try {
+    await recoverPending(opencode, expectedKind);
+    return new Error(`Install failed; rollback succeeded. Recovery files retained under ${backup}. ${error.message}`);
+  } catch (rollbackError) {
+    return new Error(`Install failed and rollback could not complete; manual action needed: ${rollbackError.message} Original failure: ${error.message}`);
+  }
+}
+
 async function installProject({ projectPath, source, repo }) {
   const project = await realpath(path.resolve(projectPath || process.cwd()));
   if (project === path.parse(project).root) fail('Refusing to treat the filesystem root as the project directory.');
@@ -494,6 +1066,9 @@ async function installProject({ projectPath, source, repo }) {
   const opencode = path.join(project, '.opencode');
   const skillsDest = path.join(opencode, 'skills');
   const agentsPath = path.join(project, 'AGENTS.md');
+  // Roll back any interrupted transaction before the CLAUDE check, the source
+  // fetch, or the no-op decision; without a plan this creates nothing.
+  await recoverAbandonedTransaction(opencode, 'project');
   await checkClaudeConflict(project, agentsPath);
   const prepared = await prepareSource({ source: source || 'online', repo });
   let lockRelease;
@@ -504,14 +1079,14 @@ async function installProject({ projectPath, source, repo }) {
     const desiredGuide = managedGuide((agentsBytes || Buffer.alloc(0)).toString('utf8'), section);
     await assertNoSymlinkComponents(opencode);
     await assertNoSymlinkComponents(skillsDest);
-    const existed = new Map();
+    const oldFingerprints = new Map();
     const changed = [];
     for (const { id, dir } of bundle.skills) {
       await assertNoPortableNameCollision(skillsDest, id);
       const dest = path.join(skillsDest, id);
-      const installed = await assertOwnedAndUnmodified(dest);
-      existed.set(id, installed);
-      if (!installed || await treeDigest(dir) !== await treeDigest(dest)) changed.push({ id, dir });
+      const old = await assertOwnedAndUnmodified(dest);
+      oldFingerprints.set(id, old);
+      if (old === null || old !== await treeDigest(dir)) changed.push({ id, dir });
     }
     const guideChanged = !agentsBytes || !agentsBytes.equals(Buffer.from(desiredGuide));
     if (changed.length === 0 && !guideChanged) {
@@ -521,16 +1096,21 @@ async function installProject({ projectPath, source, repo }) {
     }
     await ensureDir(opencode);
     lockRelease = await writeExclusiveLock(opencode);
+    // A concurrent writer may have left an active plan since the early check.
+    await recoverUnderLock(opencode, 'project');
     await ensureDir(skillsDest);
     // Recheck guards under the exclusive lock before any live write.
     await checkClaudeConflict(project, agentsPath);
     for (const { id, dir } of bundle.skills) {
-      const current = await assertOwnedAndUnmodified(path.join(skillsDest, id));
-      if (current !== existed.get(id)) fail(`Install target changed during preflight: ${path.join(skillsDest, id)}`);
+      const dest = path.join(skillsDest, id);
+      const observed = await assertOwnedAndUnmodified(dest);
+      if ((observed !== null) !== (oldFingerprints.get(id) !== null)) fail(`Install target changed during preflight: ${dest}`);
       await assertNoPortableNameCollision(skillsDest, id);
-      if (current && !changed.some((item) => item.id === id)
-          && await treeDigest(dir) !== await treeDigest(path.join(skillsDest, id))) {
-        fail(`Install target changed during preflight: ${path.join(skillsDest, id)}`);
+      if (changed.some((item) => item.id === id)) {
+        // Exact old-fingerprint recheck under the lock, not just existence.
+        if (observed !== oldFingerprints.get(id)) fail(`Install target changed during preflight: ${dest}`);
+      } else if (observed !== null && await treeDigest(dir) !== observed) {
+        fail(`Install target changed during preflight: ${dest}`);
       }
     }
     const currentAgents = await readRegularFile(agentsPath, true);
@@ -542,52 +1122,118 @@ async function installProject({ projectPath, source, repo }) {
     await ensureDir(scratch);
     const stageSkills = path.join(scratch, 'skills');
     if (changed.length) await ensureDir(stageSkills);
+    const stagedDigests = new Map();
     for (const { id, dir } of changed) {
       const staged = path.join(stageSkills, id);
       await copyTree(dir, staged);
-      await writeReceipt(staged, await treeDigest(staged));
+      // One verified staged digest feeds both the receipt and the plan.
+      const stagedDigest = await treeDigest(staged);
+      await writeReceipt(staged, stagedDigest);
+      stagedDigests.set(id, stagedDigest);
     }
     const agentsStage = guideChanged ? path.join(scratch, 'AGENTS.md') : null;
     const agentsInfo = await lstat(agentsPath).catch((error) => error.code === 'ENOENT' ? null : Promise.reject(error));
     if (agentsStage) {
       await writeFile(agentsStage, desiredGuide, { flag: 'wx', mode: agentsInfo ? agentsInfo.mode & 0o777 : 0o644 });
+      // The published hard link inherits the stage's permissions: keep the
+      // old guide's exact mode (writeFile's mode is umask-masked); a brand
+      // new guide keeps the baseline writeFile mode.
+      if (agentsInfo && process.platform !== 'win32') await chmod(agentsStage, agentsInfo.mode & 0o777);
     }
     const backup = path.join(opencode, `.hyperframes-backup-${randomUUID()}`);
     await ensureDir(backup);
-    const movedOld = [];
-    const installed = [];
-    let agentsReplaced = false;
+    // The guide entry leads the plan and is promoted first, before any skill
+    // is touched. It records the staged file's identity as decimal digit
+    // strings so recovery can prove our own publication by the same inode
+    // even after the staged name is gone. The live guide itself is captured
+    // by an atomic move at promotion time, never pre-copied from a possibly
+    // re-edited buffer.
+    const entries = [];
+    if (agentsStage) {
+      const stageInfo = await lstat(agentsStage, { bigint: true });
+      if (!stageInfo.isFile()) fail(`Staged guide is not a regular file: ${agentsStage}`);
+      entries.push({
+        id: 'AGENTS.md',
+        old: agentsBytes ? sha256Hex(agentsBytes) : null,
+        next: sha256Hex(Buffer.from(desiredGuide)),
+        dev: String(stageInfo.dev),
+        ino: String(stageInfo.ino),
+      });
+    }
+    for (const { id } of changed) {
+      entries.push({ id, old: oldFingerprints.get(id), next: stagedDigests.get(id) });
+    }
+    await savePlan(opencode, scratch, {
+      version: PLAN_VERSION,
+      kind: 'project',
+      scratch: path.basename(scratch),
+      backup: path.basename(backup),
+      entries,
+    });
     try {
-      for (const { id } of changed) {
-        const dest = path.join(skillsDest, id);
-        if (existed.get(id)) {
-          const saved = path.join(backup, id);
-          await rename(dest, saved);
-          movedOld.push([saved, dest]);
+      for (const entry of entries) {
+        if (entry.id === 'AGENTS.md') {
+          // Validate the staged guide's exact bytes and its recorded identity
+          // before touching the live name.
+          const stagedGuide = await readRegularFile(agentsStage);
+          if (sha256Hex(stagedGuide) !== entry.next) {
+            throw new Error(`Staged guide changed before publication: ${agentsStage}`);
+          }
+          const stageInfo = await lstat(agentsStage, { bigint: true });
+          if (String(stageInfo.dev) !== entry.dev || String(stageInfo.ino) !== entry.ino) {
+            throw new Error(`Staged guide identity changed before publication: ${agentsStage}`);
+          }
+          // Initial live recheck against the exact original bytes.
+          const beforeReplace = await readRegularFile(agentsPath, true);
+          const stable = agentsBytes === null
+            ? beforeReplace === null
+            : beforeReplace !== null && beforeReplace.equals(agentsBytes);
+          if (!stable) throw new Error(`Root AGENTS.md changed before replacement: ${agentsPath}`);
+          if (entry.old !== null) {
+            // Capture the actual current live guide with one atomic move (no
+            // copy, no replace), then require it to be the preserved object
+            // before anything is published.
+            const captured = path.join(backup, 'AGENTS.md');
+            await renameToAbsent(agentsPath, captured, 'Captured guide');
+            const capturedInfo = await lstat(captured);
+            if (!capturedInfo.isFile() || capturedInfo.isSymbolicLink()) {
+              throw new Error(`Captured guide is not a regular file: ${captured}`);
+            }
+            if (sha256Hex(await readFile(captured)) !== entry.old) {
+              throw new Error(
+                `Captured guide at ${captured} does not match the preserved bytes; the concurrent change is preserved there`,
+              );
+            }
+          }
+          // Atomic no-replace publication: hard link fails if any live name
+          // exists, and there is no copying fallback that could overwrite.
+          try {
+            await link(agentsStage, agentsPath);
+          } catch (error) {
+            if (error.code === 'EEXIST') {
+              throw new Error(`Root AGENTS.md appeared before publication; nothing was replaced at ${agentsPath}`);
+            }
+            throw new Error(`Could not publish the staged guide by hard link at ${agentsPath}: ${error.message}`);
+          }
+          continue;
         }
-        await rename(path.join(stageSkills, id), dest);
-        installed.push(dest);
+        const dest = path.join(skillsDest, entry.id);
+        const staged = path.join(stageSkills, entry.id);
+        // Observed live must match the recorded old fingerprint (or be
+        // missing), and the staged copy must match next, before promotion.
+        const liveFp = await planFingerprint(dest, true);
+        if (liveFp !== entry.old) throw new Error(`Install target changed during preflight: ${dest}`);
+        const stagedFp = await planFingerprint(staged, true);
+        if (stagedFp !== entry.next) throw new Error(`Staged content changed for ${entry.id}: ${staged}`);
+        if (entry.old !== null) await renameToAbsent(dest, path.join(backup, entry.id), `Saved copy of ${entry.id}`);
+        await rename(staged, dest);
       }
-      if (agentsStage) {
-        // Recheck the exact bytes immediately before replace, not only at preflight.
-        const beforeReplace = await readRegularFile(agentsPath, true);
-        const stable = agentsBytes === null
-          ? beforeReplace === null
-          : beforeReplace !== null && beforeReplace.equals(agentsBytes);
-        if (!stable) throw new Error(`Root AGENTS.md changed before replacement: ${agentsPath}`);
-        if (agentsInfo) await copyFile(agentsPath, path.join(backup, 'AGENTS.md'), fsConstants.COPYFILE_EXCL);
-        await rename(agentsStage, agentsPath);
-        agentsReplaced = true;
-      }
+      await renameToAbsent(
+        path.join(opencode, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
+        'Committed transaction record',
+      );
     } catch (error) {
-      for (const dest of installed.reverse()) {
-        const savedNew = path.join(backup, `failed-${path.basename(dest)}-${randomUUID()}`);
-        await rename(dest, savedNew).catch(() => {});
-      }
-      for (const [saved, dest] of movedOld.reverse()) await rename(saved, dest).catch(() => {});
-      // Only restore AGENTS.md when this run actually replaced it.
-      if (agentsReplaced && agentsInfo) await copyFile(path.join(backup, 'AGENTS.md'), agentsPath).catch(() => {});
-      throw new Error(`Install failed; rollback attempted. Recovery files retained under ${backup}. ${error.message}`);
+      throw await rollbackAfterFailure(opencode, backup, error, 'project');
     }
     console.log(`Installed or refreshed ${changed.length} skill(s) into ${skillsDest}`);
     console.log(`${guideChanged ? 'Updated' : 'Unchanged'} ${agentsPath}`);
@@ -600,6 +1246,10 @@ async function installProject({ projectPath, source, repo }) {
 
 async function installBootstrap({ repo }) {
   const dest = await bootstrapRoot(os.homedir());
+  const opencode = path.dirname(path.dirname(dest));
+  // Roll back any interrupted transaction before the source fetch and before
+  // checking destination ownership; without a plan this creates nothing.
+  await recoverAbandonedTransaction(opencode, 'bootstrap');
   const prepared = await prepareSource({ source: 'online', repo });
   try {
     const bundle = await validatePack(prepared.packRoot);
@@ -613,11 +1263,11 @@ async function installBootstrap({ repo }) {
       throw error;
     }
     if (!template) fail('Missing bootstrap/SKILL.md beside pack.');
-    const opencode = path.dirname(path.dirname(dest));
     const skillsRoot = path.dirname(dest);
     await assertNoSymlinkComponents(opencode);
     await assertNoPortableNameCollision(skillsRoot, path.basename(dest));
-    const existedBefore = await assertOwnedAndUnmodified(dest);
+    const oldFingerprint = await assertOwnedAndUnmodified(dest);
+    const existedBefore = oldFingerprint !== null;
     const skillText = template.toString('utf8').replaceAll('{{INSTALLER_PATH}}', path.join(dest, 'install.mjs'));
     const launcherBytes = await readFile(SELF);
     const packEntries = await collectTree(prepared.packRoot);
@@ -633,11 +1283,14 @@ async function installBootstrap({ repo }) {
     await ensureDir(opencode);
     const release = await writeExclusiveLock(opencode);
     try {
+      // A concurrent writer may have left an active plan since the early check.
+      await recoverUnderLock(opencode, 'bootstrap');
       await ensureDir(skillsRoot);
-      if (await assertOwnedAndUnmodified(dest) !== existedBefore) fail(`Bootstrap target changed during preflight: ${dest}`);
+      const observed = await planFingerprint(dest, true);
+      if (observed !== oldFingerprint) fail(`Bootstrap target changed during preflight: ${dest}`);
       const scratch = path.join(opencode, `.hyperframes-bootstrap-stage-${randomUUID()}`);
       await ensureDir(scratch);
-      const stage = path.join(scratch, 'install-hyperframes-skills');
+      const stage = path.join(scratch, BOOTSTRAP_ENTRY_ID);
       await ensureDir(stage);
       await writeFile(path.join(stage, 'SKILL.md'), skillText, { flag: 'wx' });
       await copyFile(SELF, path.join(stage, 'install.mjs'), fsConstants.COPYFILE_EXCL);
@@ -648,12 +1301,32 @@ async function installBootstrap({ repo }) {
       await writeReceipt(stage, stagedDigest);
       const backup = path.join(opencode, `.hyperframes-bootstrap-backup-${randomUUID()}`);
       await ensureDir(backup);
-      if (existedBefore) await rename(dest, path.join(backup, 'install-hyperframes-skills'));
+      const entries = [{ id: BOOTSTRAP_ENTRY_ID, old: oldFingerprint, next: stagedDigest }];
+      await savePlan(opencode, scratch, {
+        version: PLAN_VERSION,
+        kind: 'bootstrap',
+        scratch: path.basename(scratch),
+        backup: path.basename(backup),
+        entries,
+      });
       try {
+        const entry = entries[0];
+        // Observed live must match the recorded old fingerprint (or be
+        // missing), and the staged copy must match next, before promotion.
+        const liveFp = await planFingerprint(dest, true);
+        if (liveFp !== entry.old) throw new Error(`Bootstrap target changed during preflight: ${dest}`);
+        const stagedFp = await planFingerprint(stage, true);
+        if (stagedFp !== entry.next) throw new Error(`Staged bootstrap content changed: ${stage}`);
+        if (entry.old !== null) {
+          await renameToAbsent(dest, path.join(backup, BOOTSTRAP_ENTRY_ID), 'Saved previous bootstrap');
+        }
         await rename(stage, dest);
+        await renameToAbsent(
+          path.join(opencode, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
+          'Committed transaction record',
+        );
       } catch (error) {
-        if (existedBefore) await rename(path.join(backup, 'install-hyperframes-skills'), dest).catch(() => {});
-        throw error;
+        throw await rollbackAfterFailure(opencode, backup, error, 'bootstrap');
       }
       console.log(`Installed global bootstrap at ${dest}`);
       console.log(`Cached installer inputs at ${path.join(dest, '.cache', 'pack')}`);
