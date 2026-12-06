@@ -2,7 +2,7 @@
 
 The installer adds eight skills and a managed `AGENTS.md` block to an OpenCode project. The eighth, `motion-designer`, supplies per-shot curves, timing, and motion devices; it is bundled, documented, and tested like the other seven. The installed workflow uses the separate HyperFrames CLI to make films. Keep `install.mjs` on Node.js with no npm dependencies; test and document the installer and CLI requirements separately.
 
-Work top to bottom. Treat the first section as the gate for unattended upgrades and routine use of paid narration. Audit IDs refer to the local [deep audit](.agents/Deep-Audit.md), where available.
+Work top to bottom. Treat the first section as the gate for unattended upgrades and routine use of paid narration. Audit IDs refer to the local [deep audit](../.agents/Deep-Audit.md), where available.
 
 ## 1. Protect project files and paid narration
 
