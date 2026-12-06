@@ -81,6 +81,7 @@ function parse(argv) {
   } else {
     if (values.source && !['bundled', 'online', 'cache'].includes(values.source)) fail('--source must be bundled, online, or cache.');
     if (values.source === 'cache' && values.repo) fail('--repo cannot be used with --source cache.');
+    if (values.source === 'bundled' && values.repo) fail('--repo cannot be used with --source bundled.');
   }
   return { ...values };
 }
@@ -1254,10 +1255,19 @@ async function installProject({ projectPath, source, repo }) {
   // fetch, or the no-op decision; without a plan this creates nothing.
   await recoverAbandonedTransaction(opencode, 'project');
   await checkClaudeConflict(project, agentsPath);
-  const prepared = await prepareSource({ source: await selectSource(source, repo), repo });
+  const resolvedSource = await selectSource(source, repo);
+  const prepared = await prepareSource({ source: resolvedSource, repo });
   let lockRelease;
   try {
-    const bundle = await validatePack(prepared.packRoot);
+    let bundle;
+    try {
+      bundle = await validatePack(prepared.packRoot);
+    } catch (error) {
+      if (resolvedSource === 'cache') {
+        throw new Error(`${error.message} The saved cache may predate this bundle; rerun installer option 3 (--mode bootstrap) to refresh it.`);
+      }
+      throw error;
+    }
     const agentsBytes = await readRegularFile(agentsPath, true);
     const section = bundle.sourceGuide.slice(bundle.sourceGuide.indexOf(BEGIN), bundle.sourceGuide.indexOf(END) + END.length);
     // Decode strictly: writing back a lossy decode would silently replace a
@@ -1265,7 +1275,9 @@ async function installProject({ projectPath, source, repo }) {
     let existingGuide = '';
     if (agentsBytes) {
       try {
-        existingGuide = new TextDecoder('utf-8', { fatal: true }).decode(agentsBytes);
+        // ignoreBOM keeps a leading U+FEFF in the decoded string so it
+        // round-trips; the default strips it and would silently drop the BOM.
+        existingGuide = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(agentsBytes);
       } catch {
         fail(`Root AGENTS.md is not valid UTF-8: ${agentsPath}. Convert it to UTF-8 and rerun; nothing was changed.`);
       }

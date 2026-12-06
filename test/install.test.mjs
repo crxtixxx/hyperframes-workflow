@@ -715,6 +715,11 @@ fixtureTest('bundled source installs the pack beside the installer without --rep
   assertManagedGuide(
     readFileSync(path.join(box.project, 'AGENTS.md'), 'utf8'), managedBlock(1), 'bundled install',
   );
+  const again = runInstaller(['--mode', 'local', '--project', box.project], {
+    cwd: box.root, env: box.env, script: path.join(pkg, 'install.mjs'),
+  });
+  assertInstallerSuccess(again, 'bundled repeat');
+  assert.match(again.stdout, /Up to date: 8 skill\(s\)/u, 'bundled repeat must be a no-op');
 });
 
 fixtureTest('a non-UTF-8 AGENTS.md is refused and left byte-for-byte unchanged', () => {
@@ -737,6 +742,40 @@ fixtureTest('a non-UTF-8 AGENTS.md is refused and left byte-for-byte unchanged',
     !existsSync(path.join(box.project, '.opencode')),
     'no .opencode directory may be created by a refused install',
   );
+});
+
+fixtureTest('a UTF-8 BOM in AGENTS.md is preserved across a rewrite', () => {
+  const box = createSandbox('bom-guide');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+  const original = Buffer.concat([bom, Buffer.from('# Project guide\n\nUnmanaged text.\n')]);
+  writeFileSync(path.join(box.project, 'AGENTS.md'), original);
+
+  const res = runInstaller(['--mode', 'local', '--repo', repo, '--project', box.project], {
+    cwd: box.root, env: box.env,
+  });
+  assertInstallerSuccess(res, 'BOM guide install');
+  const after = readFileSync(path.join(box.project, 'AGENTS.md'));
+  assert.ok(after.subarray(0, 3).equals(bom), 'a leading UTF-8 BOM must survive the rewrite');
+  assertManagedGuide(after.toString('utf8'), managedBlock(1), 'BOM guide install');
+});
+
+fixtureTest('CRLF line endings in AGENTS.md are preserved', () => {
+  const box = createSandbox('crlf-guide');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  const original = Buffer.from('# Project guide\r\n\r\nUnmanaged text.\r\n');
+  writeFileSync(path.join(box.project, 'AGENTS.md'), original);
+
+  const res = runInstaller(['--mode', 'local', '--repo', repo, '--project', box.project], {
+    cwd: box.root, env: box.env,
+  });
+  assertInstallerSuccess(res, 'CRLF guide install');
+  const text = readFileSync(path.join(box.project, 'AGENTS.md'), 'utf8');
+  assert.ok(text.startsWith('# Project guide\r\n'), 'original CRLF text must be preserved');
+  assert.ok(!/(^|[^\r])\n/u.test(text), 'no bare LF may be introduced into a CRLF guide');
+  assertManagedGuide(text, managedBlock(1).replace(/\n/gu, '\r\n'), 'CRLF guide install');
 });
 
 fixtureTest('bootstrap fills an isolated home cache and a cache-source install succeeds', () => {
