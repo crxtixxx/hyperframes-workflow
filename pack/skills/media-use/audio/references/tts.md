@@ -1,8 +1,9 @@
 # Text To Speech
 
 `npx hyperframes tts` synthesizes locally with Kokoro. It does not accept a
-`--provider` or `--words` flag. For HeyGen audio plus word timestamps, use the
-bundled `heygen-tts.mjs` script below.
+`--provider` or `--words` flag, and it ignores whatever keys are configured —
+credential availability changes nothing about it. For HeyGen audio plus word
+timestamps, use the bundled `heygen-tts.mjs` script below.
 
 > **Run the Preflight first — no credential is not a green light to silently use the local voice.** Before generating a voiceover, complete the sign-in **Preflight** (see `../../SKILL.md` → Preflight): run `npx hyperframes auth status`, recommend signing in, and **STOP for the user's choice** (sign in for HeyGen voices, or continue offline with local Kokoro). This applies to a one-off "generate a voiceover" request just as much as inside a full workflow.
 
@@ -21,10 +22,20 @@ does not sound like two products.
 | Music under it | about −31 LUFS, never masking the voice        |
 
 ```bash
-curl -s -X POST "https://api.elevenlabs.io/v1/text-to-speech/SAz9YHcvj6GT2YYXdXww" \
-  -H "xi-api-key: $ELEVENLABS_API_KEY" -H "Content-Type: application/json" \
-  -d '{"text":"...","model_id":"eleven_multilingual_v2"}' -o take.mp3
+node <SKILL_DIR>/audio/scripts/audio.mjs \
+  --hyperframes "<project>" --only tts \
+  --provider elevenlabs --voice SAz9YHcvj6GT2YYXdXww
 ```
+
+The engine reads the project's existing `audio_request.json` (its `lines` are the
+narration), writes each line to `assets/voice/<id>.wav` in that project and
+records it in the project's `audio_meta.json`; its ElevenLabs call already pins
+`eleven_multilingual_v2`, so the Model row names it and needs no flag. This is an
+own-key route: run it only after the person approves ElevenLabs for this
+narration (the Preflight above). An `$ELEVENLABS_API_KEY` that happens to be set
+is not that approval. Under a project cap this direct route refuses before
+sending anything ([Budgets](#budgets-and-the-selected-project)) — a raw vendor
+call is not a way around it.
 
 This is the voice every user-journey film on the docs site already uses. Falling
 back to local Kokoro because a key was not to hand produces a film that sounds
@@ -36,30 +47,64 @@ Use another voice only for a documented reason, and write the reason down.
 
 ## Available routes
 
-Gemini is an explicit alternative to the automatic provider order below. A
-request to use Gemini already chooses the provider; do not redirect that user
-to HeyGen sign-in. Read the Gemini section for its credential requirement.
+The narration provider is selected explicitly: `audio.mjs --provider
+heygen|elevenlabs|gemini|kokoro`, or `provider` in the request file. Omitted or
+`"auto"` narrates with local Kokoro — a credential that happens to be configured
+never picks a provider on its own and never authorizes sending text anywhere.
+Gemini is one of those explicit choices: a request to use Gemini already chooses
+the provider; do not redirect that user to HeyGen sign-in. Read the Gemini
+section for its credential requirement. If the selected route cannot run, say
+why and stop — never fall back to another account, another service, or a local
+voice. A host gateway (`HEYGEN_API_BASE`, deliberately configured by a host app)
+remains a separate, host-paid route.
 
-| Order | Provider          | Env trigger                                                               | Voice IDs                                                                                  | Word timestamps                           | Audio format         |
-| ----- | ----------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------- | -------------------- |
-| 1     | HeyGen (Starfish) | `$HEYGEN_ACCESS_TOKEN` / `$HEYGEN_API_KEY` / `~/.hyperframes/credentials` | UUIDs from `GET /v3/voices?engine=starfish`, or your cloned voice ids (`heygen-voice.mjs`) | **Yes** (`word_timestamps[]` in response) | mp3 → wav via ffmpeg |
-| 2     | ElevenLabs        | `$ELEVENLABS_API_KEY`                                                     | UUIDs from elevenlabs.io dashboard                                                         | No                                        | mp3 → wav via ffmpeg |
-| 3     | Kokoro-82M        | always (local fallback)                                                   | `am_michael`, `af_heart`, … (54 voices)                                                    | No                                        | wav direct           |
+| Provider          | Selected with                                | Credential needed (only once this provider is selected)                                                                 | Voice IDs                                                                                  | Word timestamps                           | Audio format         |
+| ----------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------- | -------------------- |
+| HeyGen (Starfish) | `--provider heygen` / `"provider": "heygen"` | `$HEYGEN_ACCESS_TOKEN` / `$HEYGEN_API_KEY` / `~/.hyperframes/credentials`                                                | UUIDs from `GET /v3/voices?engine=starfish`, or your cloned voice ids (`heygen-voice.mjs`) | **Yes** (`word_timestamps[]` in response) | mp3 → wav via ffmpeg |
+| ElevenLabs        | `--provider elevenlabs` / `"provider": "elevenlabs"` | `$ELEVENLABS_API_KEY`                                                                                             | UUIDs from elevenlabs.io dashboard                                                         | No                                        | mp3 → wav via ffmpeg |
+| Gemini            | `--provider gemini` / `"provider": "gemini"` | `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or service-account credentials (see [Gemini narration](#gemini-narration))          | Prebuilt `Kore`, …                                                                          | No (transcription)                        | wav                  |
+| Kokoro-82M        | default when no provider is given, or `--provider kokoro` | none — local                                                                                                  | `am_michael`, `af_heart`, … (54 voices)                                                    | No                                        | wav direct           |
 
 ```bash
 # Local Kokoro CLI
 npx hyperframes tts "Welcome to HyperFrames" -o narration.wav
 ```
 
+## Budgets and the selected project
+
+A `.hyperframes/credit-limit.json` in the selected project — set to any number,
+including 0 — holds every direct HeyGen, Gemini and ElevenLabs synthesis in the
+audio engine and in `heygen-tts.mjs`: these calls cannot be measured in
+HyperFrames credits, so under a named cap they refuse before dispatching — no
+request, no voice-catalog fetch. Local Kokoro and recordings are unaffected, and
+`heygen-tts.mjs --list` only reads the voice catalog — it is not synthesis.
+
+- **Which project:** the engine takes `--hyperframes <project>` (its existing
+  flag); the standalone script takes `--project <existing dir>` and defaults to
+  the current directory. That project's cap — and its `.env` — apply; relative
+  text input and output paths stay relative to the caller.
+- **No substitution:** a refusal never switches provider or account. HeyGen's
+  refusal names the priced alternative, `npx hyperframes media-use generate
+  --type voice`, which counts against the cap — only on an approved route.
+  Gemini and ElevenLabs have no priced same-provider alternative: say so and
+  stop; do not run another provider's call in its place.
+- **Fails closed:** a missing cap file means no cap; an empty, damaged or
+  unreadable one stops the run naming the file.
+- **No raw calls around it:** in a capped project, a raw vendor request (curl, a
+  direct API script) goes around the guard the person set — never use one for
+  narration there.
+
 ## Self-contained HeyGen (no CLI) — `scripts/heygen-tts.mjs`
 
 The published `hyperframes tts` CLI synthesizes locally with Kokoro only. When you
 want HeyGen specifically — best quality **plus** word timestamps in one call — use
 the skill's bundled script, which calls the HeyGen v3 REST API directly and needs
-no CLI provider plumbing:
+no CLI provider plumbing. Running it **is** the explicit HeyGen selection: a key
+that happens to be configured never starts it, and no other provider is picked
+from what the environment carries.
 
-The script resolves a HeyGen credential the same way the CLI does — first source
-wins: a host-injected OAuth `$HEYGEN_ACCESS_TOKEN` → an unexpired login in
+The script resolves a HeyGen credential in this order — first source wins: a
+host-injected OAuth `$HEYGEN_ACCESS_TOKEN` → an unexpired login in
 `~/.hyperframes/credentials` → `$HEYGEN_API_KEY` → `$HYPERFRAMES_API_KEY` set in
 the shell → an API key saved in `~/.hyperframes/credentials` → a key from a
 project `.env` (auto-loaded, walks up ≤5 dirs), used only when nothing is saved
@@ -67,10 +112,17 @@ project `.env` (auto-loaded, walks up ≤5 dirs), used only when nothing is save
 `$HYPERFRAMES_CONFIG_DIR` overrides the root; `HYPERFRAMES_ENV=dev` uses `dev/`). An OAuth login is sent as
 `Authorization: Bearer`; an API key as `X-Api-Key`; only OAuth includes
 `X-HeyGen-Source: cli`. The server decides HyperFrames eligibility and charges;
-explicit API keys use API billing. An expired or foreign OAuth session gives way
-to a key set in the shell, never to a project `.env` key; without one it stops
-rather than selecting a saved API key, with a hint to run `npx hyperframes auth refresh`
-(or `auth login` for a session from another OAuth client).
+explicit API keys use API billing. A host gateway (`HEYGEN_API_BASE`,
+deliberately configured by a host app) stays a separate, host-paid route: its key
+pays for every call — and in these narration calls a project `.env` key never
+pays for that gateway. In these narration calls the order also stops at the saved
+login: one that is expired, foreign, or unreadable is reported as an auth failure
+— it never falls through to a shell key, a saved API key, or a project `.env`
+key — with a hint to run `npx hyperframes auth refresh` (or
+`npx hyperframes auth login` for a session from another OAuth client, or to fix an
+unreadable credentials path). A project `.env` key can supply the key of a provider
+that was already chosen explicitly, under the usual origin and selection rules; it
+never authorizes switching provider or payer.
 
 ```bash
 # Only needed if you haven't run `npx hyperframes auth login`:
@@ -88,6 +140,7 @@ node <SKILL_DIR>/audio/scripts/heygen-tts.mjs --list   # public starfish voices
 - **Output:** `.wav` → transcoded to 44.1k mono via ffmpeg; `.mp3` → raw bytes (no ffmpeg needed).
 - **Words:** `--words <path>` writes the flat `[{id,text,start,end}]` shape below, drop-in for the captions pipeline. HeyGen's `<start>`/`<end>` boundary sentinels are filtered out and ids are re-contiguous.
 - **Non-English:** `--lang <code>` (anything but `en`) is sent as the request `language`.
+- **Project:** `--project <existing dir>` (default: the current directory) selects the project whose `.hyperframes/credit-limit.json` cap and `.env` apply — e.g. `node <SKILL_DIR>/audio/scripts/heygen-tts.mjs script.txt -o narration.wav --project ../my-film`; relative text input and output paths stay caller-relative ([Budgets](#budgets-and-the-selected-project)).
 
 ## Cloned voices — `scripts/heygen-voice.mjs`
 
