@@ -37,8 +37,18 @@ function heygenApiUrl() {
   }
   // A plain origin plus an optional path prefix (the gateway case). Credentials,
   // a query or a fragment would either leak into the request URL or change where
-  // it goes — refuse without echoing the value, which may carry the secret.
-  if (url.username || url.password || url.search || url.hash)
+  // it goes — including a bare '?' or '#', whose empty search/hash the parser
+  // reports as blank while the delimiter still serializes into the URL. Refuse
+  // without echoing the value, which may carry the secret; percent-encoded
+  // literals in the path are not delimiters and stay allowed.
+  if (
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    raw.includes("?") ||
+    raw.includes("#")
+  )
     throw new Error(
       "HEYGEN_API_BASE must be a plain http(s) origin with an optional path prefix — no embedded credentials, query, or fragment.",
     );
@@ -448,7 +458,14 @@ function storedCredential({ strict = false } = {}) {
       oauth.token_endpoint !== expectedTokenEndpoint
     )
       return { expired: true, foreign: true };
-    const expired = oauth.expires_at && new Date(oauth.expires_at).getTime() - 60_000 < Date.now();
+    // Strict reads a supplied expiry strictly by its parsed date — even the epoch
+    // (0), which the legacy truthiness test reads as absent — while a record with
+    // no expiry field and every non-strict answer keep their old behavior.
+    const expiry = oauth.expires_at;
+    const expired =
+      strict && expiry !== undefined
+        ? new Date(expiry).getTime() - 60_000 < Date.now()
+        : oauth.expires_at && new Date(oauth.expires_at).getTime() - 60_000 < Date.now();
     if (!expired) return { headers: { Authorization: `Bearer ${oauth.access_token}` } };
     return { expired: true };
   }

@@ -434,6 +434,12 @@ test('destination: credentials, query or fragment in the base are refused withou
     { base: 'https://user:pass@gw.example.test', secret: 'user:pass' },
     { base: 'https://gw.example.test/api?token=super-secret-query', secret: 'super-secret-query' },
     { base: 'https://gw.example.test/api#frag-secret', secret: 'frag-secret' },
+    // Bare delimiters: the parser reports an empty search/hash, but the raw '?'
+    // or '#' still serializes into the request URL — refused all the same.
+    { base: 'HTTPS://Gw.Example.test?', secret: '?' },
+    { base: 'HTTPS://Gw.Example.test#', secret: '#' },
+    { base: 'HTTPS://Gw.Example.test/api?', secret: '?' },
+    { base: 'HTTPS://Gw.Example.test/api#', secret: '#' },
   ];
   for (const { base, secret } of cases) {
     await withEnv({ HEYGEN_API_BASE: base }, async () => {
@@ -454,6 +460,11 @@ test('destination: credentials, query or fragment in the base are refused withou
   await withEnv({ HEYGEN_API_BASE: 'HTTPS://Gw.Example.test/api/' }, async () => {
     const { heygenBase } = await importHeygen();
     assert.equal(heygenBase(), 'https://gw.example.test/api/v3');
+  });
+  // Percent-encoded literals in a valid path are not delimiters: allowed.
+  await withEnv({ HEYGEN_API_BASE: 'HTTPS://Gw.Example.test/path%3Fx%3Dy' }, async () => {
+    const { heygenBase } = await importHeygen();
+    assert.equal(heygenBase(), 'https://gw.example.test/path%3Fx%3Dy/v3');
   });
 });
 
@@ -552,6 +563,39 @@ test('strict store: truthiness-masked OAuth fields are refused; legacy oauth:nul
   await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgLegacy }, async () => {
     const { heygenAuthHeaders } = await importHeygen();
     assert.equal(heygenAuthHeaders({ allowApiKeyFallback: false })['X-Api-Key'], 'legacy-key');
+  });
+});
+
+test('strict store: a supplied epoch expiry is expired, not absent; non-strict unchanged', async () => {
+  // 0 (epoch) must not slip through the legacy truthiness check as "absent", and
+  // 1 must behave the same way — both are dates long in the past.
+  for (const at of [0, 1]) {
+    const cfg = configDir(`epoch-${at}`, { oauth: { ...OAUTH, expires_at: at } });
+    await withEnv({ HYPERFRAMES_CONFIG_DIR: cfg }, async () => {
+      const { heygenAuthHeaders } = await importHeygen();
+      assert.throws(
+        () => heygenAuthHeaders({ allowApiKeyFallback: false }),
+        /OAuth token expired/,
+        `strict must read expires_at: ${at} as a supplied, expired date`,
+      );
+    });
+  }
+  // Non-strict keeps its existing answer for the epoch value (truthiness as before).
+  await withEnv(
+    { HYPERFRAMES_CONFIG_DIR: configDir('epoch-nonstrict', { oauth: { ...OAUTH, expires_at: 0 } }) },
+    async () => {
+      const { heygenAuthHeaders } = await importHeygen();
+      assert.equal(
+        heygenAuthHeaders()['Authorization'],
+        'Bearer synthetic-token',
+        'non-strict behavior is unchanged',
+      );
+    },
+  );
+  // A genuinely absent expiry keeps compatibility under strict (cfgNoExpiry).
+  await withEnv({ HYPERFRAMES_CONFIG_DIR: cfgNoExpiry }, async () => {
+    const { heygenAuthHeaders } = await importHeygen();
+    assert.equal(heygenAuthHeaders({ allowApiKeyFallback: false })['Authorization'], 'Bearer synthetic-token');
   });
 });
 
