@@ -3,7 +3,9 @@
 For a full audio pass (TTS voiceover + background music + sound effects in one
 shot), use the shared engine at `audio/scripts/audio.mjs`. It takes a neutral
 `audio_request.json` and writes `audio_meta.json` plus assets under
-`.media/audio/{voice,bgm,sfx}`:
+`.media/audio/{voice,bgm,sfx}`. When a request involves voice or narration,
+always offer both a paid/API route and local Kokoro; if Kokoro is chosen, read
+[the Kokoro reference](../audio/references/kokoro.md) first.
 
 ```bash
 node <SKILL_DIR>/audio/scripts/audio.mjs --request ./audio_request.json --out ./audio_meta.json

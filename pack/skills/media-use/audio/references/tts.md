@@ -5,7 +5,7 @@
 credential availability changes nothing about it. For HeyGen audio plus word
 timestamps, use the bundled `heygen-tts.mjs` script below.
 
-> **Run the Preflight first — no credential is not a green light to silently use the local voice.** Before generating a voiceover, complete the sign-in **Preflight** (see `../../SKILL.md` → Preflight): run `npx hyperframes auth status`, recommend signing in, and **STOP for the user's choice** (sign in for HeyGen voices, or continue offline with local Kokoro). This applies to a one-off "generate a voiceover" request just as much as inside a full workflow.
+> **Run the Preflight first — no credential is not a green light to silently use the local voice.** Before generating a voiceover, always offer both choices: a paid/API route (HeyGen, ElevenLabs, or Gemini) and local Kokoro. Complete the sign-in **Preflight** (see `../../SKILL.md` → Preflight): run `npx hyperframes auth status`, recommend signing in, and **STOP for the user's choice** (sign in for HeyGen voices, use an own-key API route, or continue offline with local Kokoro). This applies to a one-off "generate a voiceover" request just as much as inside a full workflow. When the person chooses local Kokoro, read [the Kokoro reference](kokoro.md) first — setup, voices, and timing limits.
 
 ## Narrating a HyperFrames docs video
 
@@ -63,12 +63,21 @@ remains a separate, host-paid route.
 | HeyGen (Starfish) | `--provider heygen` / `"provider": "heygen"` | `$HEYGEN_ACCESS_TOKEN` / `$HEYGEN_API_KEY` / `~/.hyperframes/credentials`                                                | UUIDs from `GET /v3/voices?engine=starfish`, or your cloned voice ids (`heygen-voice.mjs`) | **Yes** (`word_timestamps[]` in response) | mp3 → wav via ffmpeg |
 | ElevenLabs        | `--provider elevenlabs` / `"provider": "elevenlabs"` | `$ELEVENLABS_API_KEY`                                                                                             | UUIDs from elevenlabs.io dashboard                                                         | No                                        | mp3 → wav via ffmpeg |
 | Gemini            | `--provider gemini` / `"provider": "gemini"` | `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or service-account credentials (see [Gemini narration](#gemini-narration))          | Prebuilt `Kore`, …                                                                          | No (transcription)                        | wav                  |
-| Kokoro-82M        | default when no provider is given, or `--provider kokoro` | none — local                                                                                                  | `am_michael`, `af_heart`, … (54 voices)                                                    | No                                        | wav direct           |
+| Kokoro-82M        | default when no provider is given, or `--provider kokoro` | none — local, but needs its own setup ([Kokoro reference](kokoro.md))                                  | `am_michael`, `af_heart`, … (54 voices; [Kokoro reference](kokoro.md))                                                    | No                                        | wav direct           |
 
 ```bash
 # Local Kokoro CLI
 npx hyperframes tts "Welcome to HyperFrames" -o narration.wav
 ```
+
+## Local Kokoro
+
+Kokoro is the free, on-device route: no account and no per-word charge, but it needs a working local install before it can narrate. Read [the Kokoro reference](kokoro.md) before choosing it; it covers setup, all 54 voices, quality grades, and the timing limits.
+
+- Export `HYPERFRAMES_PYTHON` to the Python environment that has `kokoro-onnx` and `soundfile`; the CLI does not auto-detect a venv.
+- The audio engine (`audio.mjs`) also needs `HYPERFRAMES_CLI_ENTRY` pointed at the installed HyperFrames CLI.
+- Those two variables cannot come from a project `.env` — they must be in the real environment.
+- Kokoro returns no word timestamps; `voices[].words` is a separate transcription pass, not exact alignment.
 
 ## Budgets and the selected project
 
