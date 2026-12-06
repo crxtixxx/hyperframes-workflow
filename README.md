@@ -143,7 +143,7 @@ The installer avoids overwriting conflicting content. It stops if it encounters 
 
 If installation stops partway through an upgrade, wait for the previous installer to stop and rerun the same command with the same project or home and source options. The installer records the planned changes before replacing live files and rolls back an unfinished transaction before retrying. If the bootstrap launcher is missing, use the checkout's installer with `--mode bootstrap` (or menu option 3). Bootstrap can fetch sources after recovery: pass `--repo <local repo>` for an offline run or get approval to fetch online.
 
-If recovery stops because files were edited or the journal or lock is damaged, keep the reported paths for inspection. For a known-stale lock left by an older installer, archive the lock only after confirming the old installer is stopped; keep its staging and backups.
+If recovery stops because files were edited or the journal or lock is damaged, keep the reported paths for inspection. A staged or recovered guide may be hard-linked to the live `AGENTS.md`; make a separate copy before editing any recovery artifact. For a known-stale lock left by an older installer, archive the lock only after confirming the old installer is stopped; keep its staging and backups.
 
 ## Help
 

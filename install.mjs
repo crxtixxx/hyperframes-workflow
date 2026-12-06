@@ -653,6 +653,10 @@ async function copyTree(source, dest) {
 // validity-checks any requested source, then continues.
 
 const JOURNAL_NAME = '.hyperframes-install-transaction.json';
+// Deterministic transaction-local parked guide: each transaction has its own
+// backup directory, so this name cannot collide with another transaction's,
+// and renameToAbsent still refuses any pre-existing object.
+const PARKED_GUIDE_NAME = 'failed-AGENTS.md';
 const PLAN_VERSION = 1;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -928,21 +932,42 @@ async function preflightGuide(plan, opencode, entry, context) {
   );
   const liveFp = await planFingerprint(live, false);
   const capturedFp = await planFingerprint(captured, false);
-  if (liveFp === entry.old) return { entry, live, captured, action: 'none' };
   if (liveFp === null) {
+    // A parked object from an interrupted park-restore is inspected first —
+    // before the fresh-absence case even when old is null — so actual editor
+    // bytes are never silently stranded in the transaction backup.
+    const parked = path.join(backup, PARKED_GUIDE_NAME);
+    const parkedFp = await planFingerprint(parked, false);
+    if (parkedFp !== null) {
+      const parkedInfo = await lstat(parked, { bigint: true });
+      const parkedIsOurs = parkedFp === entry.next
+        && String(parkedInfo.dev) === entry.dev && String(parkedInfo.ino) === entry.ino;
+      if (!parkedIsOurs) {
+        // The parked object is the actual concurrent edit: restore that real
+        // file itself, retain the backup, and report the concurrent edit.
+        notes.push(`The concurrent guide edit parked at ${parked} was restored to ${live}; only the interrupted install's own work was rolled back.`);
+        return { entry, live, captured, action: 'restore-link', source: parked, required: parkedFp };
+      }
+      // Our own parked guide: fresh absence needs no restore; otherwise the
+      // captured-old restore below applies unchanged.
+      if (entry.old === null) return { entry, live, captured, action: 'none' };
+    }
     if (entry.old === null) return { entry, live, captured, action: 'none' };
     if (capturedFp === null) {
       refuse(`the prior guide was moved to ${captured} but that file is missing`);
     }
-    if (capturedFp === entry.old) return { entry, live, captured, action: 'restore-link', required: entry.old };
+    if (capturedFp === entry.old) {
+      return { entry, live, captured, action: 'restore-link', source: captured, required: entry.old };
+    }
     if (allSkillsOld) {
       // A concurrent save just before the capture: this actual file is what
       // was live, so restoration puts it back unchanged.
       notes.push(`The concurrent guide change captured at ${captured} was preserved and restored; only the interrupted install's own work was rolled back.`);
-      return { entry, live, captured, action: 'restore-link', required: capturedFp };
+      return { entry, live, captured, action: 'restore-link', source: captured, required: capturedFp };
     }
     refuse(`the captured guide at ${captured} does not match the preserved bytes and some skills are not at their preserved state`);
   }
+  if (liveFp === entry.old) return { entry, live, captured, action: 'none' };
   const liveInfo = await lstat(live, { bigint: true });
   const ours = String(liveInfo.dev) === entry.dev && String(liveInfo.ino) === entry.ino;
   if (liveFp === entry.next && ours) {
@@ -954,13 +979,13 @@ async function preflightGuide(plan, opencode, entry, context) {
     }
     return { entry, live, captured, action: 'park-restore', required: null };
   }
-  // Live exists but is not our publication: unrelated bytes, or matching
-  // bytes on an independently created inode.
-  if (allSkillsOld) {
-    notes.push(`The concurrent guide at ${live} was preserved untouched; only the interrupted install's own work was rolled back.`);
-    return { entry, live, captured, action: 'close-keep' };
-  }
-  refuse(`the live guide is not the recorded state while some skills are not at their preserved state`);
+  // An unexpected regular live guide — editor bytes, or our bytes on another
+  // inode — is never ours to move: keep it untouched and roll back only the
+  // independently verified skills, whatever their generation state. Nothing
+  // writes to the guide here, and missing or edited required directory
+  // backups already failed closed in the directory preflight above.
+  notes.push(`The concurrent guide at ${live} was preserved untouched; only the interrupted install's own work was rolled back.`);
+  return { entry, live, captured, action: 'close-keep' };
 }
 
 // Guide mutation, run after every directory mutation. Every live write is an
@@ -968,7 +993,7 @@ async function preflightGuide(plan, opencode, entry, context) {
 // an unexpected state stops with the journal retained and both copies
 // preserved.
 async function mutateGuide(decision, context) {
-  const { entry, live, captured, action, required } = decision;
+  const { entry, live, captured, action, required, source } = decision;
   const { scratch, backup, journalPath } = context;
   const stop = (why) => fail(
     `Interrupted-install recovery stopped at the guide: ${why}. `
@@ -977,10 +1002,12 @@ async function mutateGuide(decision, context) {
   );
   if (action === 'none' || action === 'close-keep') return;
   if (action === 'restore-link') {
+    // The chosen source is either the captured prior guide or the actual
+    // parked editor object; its exact fingerprint was required at preflight.
     if ((await planFingerprint(live, false)) !== null) stop(`a new guide appeared at ${live} while restoring`);
-    if ((await planFingerprint(captured, false)) !== required) stop(`the captured guide at ${captured} changed`);
+    if ((await planFingerprint(source, false)) !== required) stop(`the restore source at ${source} changed`);
     try {
-      await link(captured, live);
+      await link(source, live);
     } catch (error) {
       if (error.code === 'EEXIST') stop(`an existing guide at ${live} cannot be overwritten`);
       throw error;
@@ -998,7 +1025,7 @@ async function mutateGuide(decision, context) {
   if (required !== null && (await planFingerprint(captured, false)) !== required) {
     stop(`the captured guide at ${captured} changed`);
   }
-  const parked = path.join(backup, `failed-AGENTS.md-${randomUUID()}`);
+  const parked = path.join(backup, PARKED_GUIDE_NAME);
   await renameToAbsent(live, parked, 'Parked guide');
   const parkedInfo = await lstat(parked, { bigint: true });
   const parkedFp = await planFingerprint(parked, false);

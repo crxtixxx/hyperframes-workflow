@@ -20,6 +20,11 @@
 // the staged tree reaches the live root must make a cache install for a
 // separate project refuse the pending recovery before any fetch or project
 // write, with the next bootstrap run restoring the prior revision first.
+// Two integrity cases close the audit: an external save on the already
+// published guide after the last-skill cut must keep the editor bytes while
+// only independently verified skills roll back; and a recovery interrupted
+// right after parking must restore the exact parked editor bytes on the next
+// run instead of silently the old guide.
 // No network, credentials, real projects/home, or macOS tooling needed to
 // execute.
 
@@ -275,6 +280,41 @@ syncBuiltinESMExports();
 function writeEditPreload(box) {
   const file = path.join(box.root, 'concurrent-guide-save.mjs');
   writeFileSync(file, EDIT_PRELOAD);
+  return pathToFileURL(file).href;
+}
+
+// --- Test-only parked-guide edit preload -----------------------------------
+
+// Loaded with --import into the FIRST recovery run of the parked-editor case:
+// it wraps rename (default export + syncBuiltinESMExports) and, for the one
+// rename whose source is the exact live fixture AGENTS.md — the recovery's
+// park move — writes independent editor bytes over the live guide just before
+// the original park executes, then exits with the sentinel immediately after
+// that park completes. Exact fixture paths from the environment, no sleeps,
+// no production hook.
+const PARK_EDIT_PRELOAD = `
+import fs from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const liveGuide = process.env.HYPERFRAMES_TEST_PARK_AGENTS;
+const bytes = process.env.HYPERFRAMES_TEST_PARK_BYTES;
+if (!liveGuide) throw new Error('HYPERFRAMES_TEST_PARK_AGENTS is required');
+if (bytes === undefined) throw new Error('HYPERFRAMES_TEST_PARK_BYTES is required');
+const originalRename = fs.rename;
+fs.rename = async (...args) => {
+  const movingGuide = String(args[0]) === liveGuide;
+  if (movingGuide) writeFileSync(liveGuide, bytes); // editor save just before the park
+  const result = await originalRename.apply(fs, args);
+  if (movingGuide) process.exit(${SENTINEL}); // stop immediately after the park
+  return result;
+};
+syncBuiltinESMExports();
+`;
+
+function writeParkEditPreload(box) {
+  const file = path.join(box.root, 'edit-guide-before-park.mjs');
+  writeFileSync(file, PARK_EDIT_PRELOAD);
   return pathToFileURL(file).href;
 }
 
@@ -692,6 +732,104 @@ function bootstrapPendingCase() {
   assert.equal(existsSync(path.join(opencode, JOURNAL)), false, 'pending bootstrap recovery: the active transaction must be gone');
 }
 
+// An external save lands on the live guide after the cut (the publication
+// already happened at the last-skill cut): recovery must keep the editor's
+// bytes untouched, roll back only the independently verified skills to the
+// previous generation, retain the captured prior guide, and close the
+// journal — the source failure comes only after that recovery.
+function externalGuideEditCase() {
+  const { box, agents, opencode } = cutProject('external-edit', 'lastSkill');
+  const unrelatedBefore = UNRELATED_RELS.map((rel) => readFileSync(path.join(box.project, rel)));
+
+  // Cut precondition: the guide is published and both changed skills are
+  // promoted; the transaction is still active.
+  assert.equal(readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(2), 'external edit: the guide must be published before the cut');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), true, 'external edit: the transaction must be active after the cut');
+
+  // External in-place save after the cut: the bytes differ from our
+  // publication (the inode may still be ours because the edit is in place).
+  const editorBytes = 'Editor replaced the guide after the install cut.\nNo installer bytes may be lost.\n';
+  writeFileSync(agents, editorBytes);
+  const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
+  const capturedPath = path.join(opencode, plan.backup, 'AGENTS.md');
+  const capturedBefore = readFileSync(capturedPath);
+
+  const badRepo = path.join(box.root, 'missing-repo');
+  const recovery = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], { cwd: box.root, env: box.env });
+  badSource(recovery, 'external guide edit recovery');
+  assert.match(recovery.stdout, /Rolled back an interrupted install/u, 'external edit: recovery must complete before the source failure');
+
+  // No guide bytes lost: the editor's file is live and untouched, and the
+  // captured prior guide is still retained in the transaction backup.
+  assert.equal(readFileSync(agents, 'utf8'), editorBytes, 'external edit: the editor bytes must stay live');
+  assert.match(recovery.stdout, /preserved untouched/u, 'external edit: the kept concurrent guide must be reported');
+  assert.deepEqual(readFileSync(capturedPath), capturedBefore, 'external edit: the captured prior guide must be retained');
+  // Only the independently verified skills rolled back to the previous
+  // generation; the guide is never part of that rollback.
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(snapshotManaged(box.project)).filter(([key]) => key !== 'AGENTS.md')),
+    skillEntries('.opencode/skills/', 1),
+    'external edit: both changed skills must return coherently to revision 1',
+  );
+  assertUnrelated(box, unrelatedBefore, 'external guide edit recovery');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), false, 'external edit: the active transaction must be gone');
+}
+
+// The first recovery is interrupted exactly after the guide was parked: the
+// preload writes independent editor bytes over the live guide just before the
+// park rename and exits right after it. The next run must restore those exact
+// parked editor bytes — never silently the old guide — keep the restored old
+// skills, report the concurrent edit, and close the journal before the source
+// failure.
+function parkedEditorRestoreCase() {
+  const { box, agents, opencode } = cutProject('parked-editor', 'lastSkill');
+  const unrelatedBefore = UNRELATED_RELS.map((rel) => readFileSync(path.join(box.project, rel)));
+  const badRepo = path.join(box.root, 'missing-repo');
+
+  assert.equal(readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(2), 'parked editor: the guide must be published before recovery');
+  const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
+  const backupDir = path.join(opencode, plan.backup);
+  const parkedPath = path.join(backupDir, 'failed-AGENTS.md');
+  const editorBytes = 'Editor bytes parked mid-recovery.\nMust come back exactly.\n';
+
+  // First recovery: directory rollbacks run first, then the park move is
+  // interrupted immediately after the synthetic editor save.
+  const interrupted = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], {
+    cwd: box.root,
+    env: { ...box.env, HYPERFRAMES_TEST_PARK_AGENTS: agents, HYPERFRAMES_TEST_PARK_BYTES: editorBytes },
+    preload: writeParkEditPreload(box),
+  });
+  sentinel(interrupted, 'parked editor first recovery');
+
+  // Known state: skills already rolled back, live guide absent, the exact
+  // editor bytes parked at the deterministic transaction-local path, the
+  // captured prior guide untouched, journal still active.
+  assert.equal(changedGenerations(box.project), 1, 'parked editor: the skills must already be at revision 1 after the interrupted recovery');
+  assert.equal(existsSync(agents), false, 'parked editor: the live guide must be absent right after the park');
+  assert.equal(readFileSync(parkedPath, 'utf8'), editorBytes, 'parked editor: the editor bytes must sit at the deterministic parked path');
+  assert.equal(
+    readFileSync(path.join(backupDir, 'AGENTS.md'), 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1),
+    'parked editor: the captured prior guide must still be retained',
+  );
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), true, 'parked editor: the journal must still be active');
+
+  // Next run: restore the exact editor bytes, keep the old skills, close the
+  // journal, then fail for the nonexistent source.
+  const recovery = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], { cwd: box.root, env: box.env });
+  badSource(recovery, 'parked editor recovery');
+  assert.match(recovery.stdout, /Rolled back an interrupted install/u, 'parked editor: recovery must complete before the source failure');
+  assert.equal(readFileSync(agents, 'utf8'), editorBytes, 'parked editor: the exact editor bytes must be restored to the live guide');
+  assert.match(recovery.stdout, /concurrent guide edit parked/u, 'parked editor: the concurrent edit must be reported');
+  assert.equal(readFileSync(parkedPath, 'utf8'), editorBytes, 'parked editor: the parked artifact must be retained as an alias');
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(snapshotManaged(box.project)).filter(([key]) => key !== 'AGENTS.md')),
+    skillEntries('.opencode/skills/', 1),
+    'parked editor: the old skills must remain coherently at revision 1',
+  );
+  assertUnrelated(box, unrelatedBefore, 'parked editor recovery');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), false, 'parked editor: the active transaction must be gone');
+}
+
 const CASES = [
   ['project upgrade cut at the media-use promotion recovers the missing component', () => projectCase('gap')],
   ['project upgrade cut at the live guide promotion recovers partial old/new state', () => projectCase('guide')],
@@ -701,6 +839,8 @@ const CASES = [
   ['edited saved backup after the last changed skill is refused without touching live bytes', ambiguityCase],
   ['first install with a concurrent guide save keeps the user bytes and deploys nothing', () => concurrentCase('first')],
   ['upgrade with a concurrent guide save keeps user bytes and leaves old generations intact', () => concurrentCase('upgrade')],
+  ['external guide save after the last-skill cut keeps editor bytes and rolls back only verified skills', externalGuideEditCase],
+  ['recovery interrupted after parking restores the exact editor guide and closes the journal', parkedEditorRestoreCase],
 ];
 
 for (const [name, runCase] of CASES) fixtureTest(name, runCase);
