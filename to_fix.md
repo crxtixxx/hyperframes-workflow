@@ -35,3 +35,7 @@ Work top to bottom. Treat the first section as the gate for unattended upgrades 
 - [ ] **Bound remote TTS and keep provenance current** (DA-020, DA-021). Add deadlines and response-size limits, test stalled and oversized responses with mocks, and update recorded provider metadata when audio is replaced.
 - [ ] **Make detached render waits bounded** (DA-014). Check both process exit and elapsed time. Surface the exit status and useful log output when rendering fails.
 - [ ] **Verify and fix showcase readability** (DA-009, DA-010, DA-013). Check the affected typography grids on narrow screens and at browser zoom. Check caption and cover contrast in an exported sample and keep the preview and copyable preset in sync.
+
+## 5. Consider publishing an npm package
+
+- [ ] **Evaluate publishing to npm for `npx` installation, after user confirmation and further design review.** Choose a package name, distribution scope, supported Node versions, release-tag convention, package layout, and compatibility policy before publishing. Verify `npx` installation from a fresh cache with the same seven-skill bundle and managed `AGENTS.md` behavior. Do not treat an existing local installer receipt as publisher authentication, and do not publish without explicit user approval.
