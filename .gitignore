@@ -1,0 +1,7 @@
+# Local-only tooling and generated artifacts (not shipped source).
+# Keep `git add -A` from staging them.
+/.agents/
+/.codegraph/
+/FOLDER_MAP.md
+/FOLDER_MAP.json
+/tools/
