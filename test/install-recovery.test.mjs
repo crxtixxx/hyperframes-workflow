@@ -52,7 +52,7 @@ const SENTINEL = 86;
 const JOURNAL = '.hyperframes-install-transaction.json';
 const SKILL_IDS = [
   'hyperframes', 'hyperframes-cli', 'hyperframes-designer', 'hyperframes-registry',
-  'media-use', 'reverse-any-video', 'style-sampling',
+  'media-use', 'motion-designer', 'reverse-any-video', 'style-sampling',
 ];
 const REVISION2_IDS = new Set(['media-use', 'reverse-any-video']);
 const UNRELATED_RELS = ['docs/keep.md', 'data/notes.txt', '.opencode/skills/unrelated-notes/SKILL.md'];
@@ -162,7 +162,7 @@ const UPGRADE_NOTE = 'New data added by the fixture upgrade commit.\n';
 const USER_CONCURRENT = 'Concurrent user save during the install.\nIndependent bytes the installer must not clobber.\n';
 
 // Committed local Git repository: managed guide, bootstrap template, and all
-// seven supported skills at revision 1.
+// eight supported skills at revision 1.
 function createFixtureRepo(dir, env) {
   mkdirSync(path.join(dir, 'bootstrap'), { recursive: true });
   mkdirSync(path.join(dir, 'pack', 'skills'), { recursive: true });
@@ -413,7 +413,7 @@ function collect(root, prefix, out = {}) {
 
 const tree = (root) => collect(root, '');
 
-// Installed managed project tree: guide plus the seven fixture skills.
+// Installed managed project tree: guide plus the eight fixture skills.
 function snapshotManaged(project) {
   const out = { 'AGENTS.md': sha256(readFileSync(path.join(project, 'AGENTS.md'))) };
   for (const id of SKILL_IDS) {

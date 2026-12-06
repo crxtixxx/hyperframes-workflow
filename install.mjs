@@ -16,7 +16,8 @@ const DEFAULT_REPO = 'https://github.com/crxtixxx/hyperframes-workflow.git';
 const IGNORED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const ALLOWED_IDS = new Set([
   'hyperframes', 'hyperframes-designer', 'hyperframes-cli',
-  'hyperframes-registry', 'media-use', 'reverse-any-video', 'style-sampling',
+  'hyperframes-registry', 'media-use', 'motion-designer',
+  'reverse-any-video', 'style-sampling',
 ]);
 const BEGIN = '<!-- hyperframes-workflow:start -->';
 const END = '<!-- hyperframes-workflow:end -->';
@@ -25,13 +26,15 @@ const MAX_OUTPUT = 16 * 1024;
 
 function usage() {
   return `Usage:
-  node install.mjs --mode local [--project <dir>] [--source online|cache] [--repo <https-url-or-local-path>]
+  node install.mjs --mode local [--project <dir>] [--source bundled|online|cache] [--repo <https-url-or-local-path>]
   node install.mjs --mode global
   node install.mjs --mode bootstrap [--repo <https-url-or-local-path>]
   node install.mjs --help
 
 Bare interactive mode offers project install, global placeholder, or global bootstrap.
 Local installs default to the current working directory as the target project.
+With no --source, the pack bundled beside this installer is used when present;
+otherwise sources are fetched online.
 `;
 }
 
@@ -76,7 +79,7 @@ function parse(argv) {
   } else if (values.mode === 'bootstrap') {
     if (values.project || values.source) fail('--mode bootstrap accepts only --repo.');
   } else {
-    if (values.source && !['online', 'cache'].includes(values.source)) fail('--source must be online or cache.');
+    if (values.source && !['bundled', 'online', 'cache'].includes(values.source)) fail('--source must be bundled, online, or cache.');
     if (values.source === 'cache' && values.repo) fail('--repo cannot be used with --source cache.');
   }
   return { ...values };
@@ -253,7 +256,13 @@ async function validatePack(packRoot) {
     await treeDigest(dir); // validates the complete tree before any writes
     skills.push({ id, dir });
   }
-  if (!skills.some(({ id }) => id === 'hyperframes-designer')) fail('Pack must include required skill hyperframes-designer.');
+  // A complete bundle is required: every accepted ID must be present. A broken
+  // distribution that silently ships a subset would otherwise install a pack
+  // missing its required partners (DA-004).
+  const missing = [...ALLOWED_IDS].filter((id) => !skills.some((skill) => skill.id === id));
+  if (missing.length) {
+    fail(`Pack is incomplete; missing required skill(s): ${missing.sort().join(', ')}. Refusing to write a partial bundle.`);
+  }
   // Validate all nested paths, including files outside skills (e.g. references in pack).
   await treeDigest(packRoot);
   return { sourceGuide, skills };
@@ -295,7 +304,29 @@ async function assertCachedPackDirectory(cachePack) {
   }
 }
 
+async function bundledPackRoot() {
+  const root = path.join(path.dirname(SELF), 'pack');
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
+  return root;
+}
+
+// Default source for an install with no explicit --source: an explicit --repo
+// means fetch that source; otherwise read the pack bundled beside this
+// installer (an npm package or the checkout), falling back to an online clone.
+// This keeps the common npm/npx case offline and Git-free.
+async function selectSource(source, repo) {
+  if (source) return source;
+  if (repo) return 'online';
+  return (await bundledPackRoot()) ? 'bundled' : 'online';
+}
+
 async function prepareSource({ source, repo }) {
+  if (source === 'bundled') {
+    const root = await bundledPackRoot();
+    if (!root) fail('Bundled pack/ was not found beside this installer; use --source online.');
+    return { packRoot: root, cleanup: async () => {} };
+  }
   if (source === 'cache') {
     const root = await bootstrapRoot();
     const cachePack = path.join(root, '.cache', 'pack');
@@ -1223,13 +1254,23 @@ async function installProject({ projectPath, source, repo }) {
   // fetch, or the no-op decision; without a plan this creates nothing.
   await recoverAbandonedTransaction(opencode, 'project');
   await checkClaudeConflict(project, agentsPath);
-  const prepared = await prepareSource({ source: source || 'online', repo });
+  const prepared = await prepareSource({ source: await selectSource(source, repo), repo });
   let lockRelease;
   try {
     const bundle = await validatePack(prepared.packRoot);
     const agentsBytes = await readRegularFile(agentsPath, true);
     const section = bundle.sourceGuide.slice(bundle.sourceGuide.indexOf(BEGIN), bundle.sourceGuide.indexOf(END) + END.length);
-    const desiredGuide = managedGuide((agentsBytes || Buffer.alloc(0)).toString('utf8'), section);
+    // Decode strictly: writing back a lossy decode would silently replace a
+    // recipient's non-UTF-8 bytes (DA-007). Refuse instead of corrupting.
+    let existingGuide = '';
+    if (agentsBytes) {
+      try {
+        existingGuide = new TextDecoder('utf-8', { fatal: true }).decode(agentsBytes);
+      } catch {
+        fail(`Root AGENTS.md is not valid UTF-8: ${agentsPath}. Convert it to UTF-8 and rerun; nothing was changed.`);
+      }
+    }
+    const desiredGuide = managedGuide(existingGuide, section);
     await assertNoSymlinkComponents(opencode);
     await assertNoSymlinkComponents(skillsDest);
     const oldFingerprints = new Map();
@@ -1403,7 +1444,7 @@ async function installBootstrap({ repo }) {
   // Roll back any interrupted transaction before the source fetch and before
   // checking destination ownership; without a plan this creates nothing.
   await recoverAbandonedTransaction(opencode, 'bootstrap');
-  const prepared = await prepareSource({ source: 'online', repo });
+  const prepared = await prepareSource({ source: repo ? 'online' : await selectSource(), repo });
   try {
     const bundle = await validatePack(prepared.packRoot);
     const bootstrapDir = path.join(path.dirname(prepared.packRoot), 'bootstrap');
@@ -1513,7 +1554,7 @@ async function menu() {
       rl.on('close', () => resolve(''));
     });
     if (!['1', '2', '3'].includes(answer.trim())) fail('Invalid selection (or input closed); choose 1, 2, or 3.');
-    if (answer.trim() === '1') return installProject({ projectPath: destination, source: 'online' });
+    if (answer.trim() === '1') return installProject({ projectPath: destination });
     if (answer.trim() === '2') {
       console.log('Global placeholder selected; no files were written.');
       return;

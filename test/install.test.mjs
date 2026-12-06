@@ -31,10 +31,10 @@ const INSTALLER = path.join(REPO_ROOT, 'install.mjs');
 const BEGIN = '<!-- hyperframes-workflow:start -->';
 const END = '<!-- hyperframes-workflow:end -->';
 
-// The seven skill IDs the installer accepts, in the order validatePack sees them.
+// The eight skill IDs the installer accepts, in the order validatePack sees them.
 const SKILL_IDS = [
   'hyperframes', 'hyperframes-cli', 'hyperframes-designer', 'hyperframes-registry',
-  'media-use', 'reverse-any-video', 'style-sampling',
+  'media-use', 'motion-designer', 'reverse-any-video', 'style-sampling',
 ];
 
 // All fixtures live under the pre-approved temp area, realpath-resolved so the
@@ -330,7 +330,7 @@ syncBuiltinESMExports();
 `;
 
 // Minimal committed local Git repository: managed guide, bootstrap template,
-// and all seven supported skills with versioned, distinct text.
+// and all eight supported skills with versioned, distinct text.
 function createFixtureRepo(dir, env, { omitIds = [] } = {}) {
   mkdirSync(path.join(dir, 'bootstrap'), { recursive: true });
   mkdirSync(path.join(dir, 'pack', 'skills'), { recursive: true });
@@ -492,7 +492,7 @@ function fixtureTest(name, fn) {
 }
 
 fixtureTest(
-  'first install writes one managed block, seven skills with receipts, and preserves unrelated files',
+  'first install writes one managed block, eight skills with receipts, and preserves unrelated files',
   () => {
     const box = createSandbox('first-install');
     const repo = path.join(box.root, 'repo');
@@ -511,7 +511,7 @@ fixtureTest(
       cwd: box.root, env: box.env,
     });
     assertInstallerSuccess(res, 'first install');
-    assert.match(res.stdout, /Installed or refreshed 7 skill\(s\)/u, 'first install must report seven skills');
+    assert.match(res.stdout, /Installed or refreshed 8 skill\(s\)/u, 'first install must report eight skills');
 
     // Guide: exact unmanaged text preserved, exactly one ordered block, and
     // the block is byte-identical to the pack's managed section.
@@ -559,7 +559,7 @@ fixtureTest('repeat install reports up to date and changes no project bytes', ()
     cwd: box.root, env: box.env,
   });
   assertInstallerSuccess(second, 'repeat install');
-  assert.match(second.stdout, /Up to date: 7 skill\(s\)/u, 'repeat install must report up to date');
+  assert.match(second.stdout, /Up to date: 8 skill\(s\)/u, 'repeat install must report up to date');
   assert.deepEqual(
     snapshotTree(box.project), afterFirst,
     'repeat install must not change any project byte or create staging/backup dirs',
@@ -671,7 +671,7 @@ fixtureTest(
   () => {
     const box = createSandbox('incomplete-pack');
     const repo = path.join(box.root, 'repo');
-    // The other six skills are present; only hyperframes-designer is omitted.
+    // The other seven skills are present; only hyperframes-designer is omitted.
     createFixtureRepo(repo, box.env, { omitIds: ['hyperframes-designer'] });
     seedProject(box.project, { withOpenCode: false });
     const before = snapshotTree(box.project);
@@ -692,6 +692,52 @@ fixtureTest(
     );
   },
 );
+
+fixtureTest('bundled source installs the pack beside the installer without --repo or Git', () => {
+  const box = createSandbox('bundled-source');
+  // A package layout: install.mjs with its pack/ beside it (what npm ships).
+  const pkg = path.join(box.root, 'pkg');
+  mkdirSync(path.join(pkg, 'pack', 'skills'), { recursive: true });
+  writeFileSync(path.join(pkg, 'install.mjs'), readFileSync(INSTALLER));
+  writeFileSync(path.join(pkg, 'pack', 'AGENTS.md'), packGuide(1));
+  for (const id of SKILL_IDS) {
+    const dir = path.join(pkg, 'pack', 'skills', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'SKILL.md'), skillMarkdown(id, 1));
+  }
+
+  const res = runInstaller(['--mode', 'local', '--project', box.project], {
+    cwd: box.root, env: box.env, script: path.join(pkg, 'install.mjs'),
+  });
+  assertInstallerSuccess(res, 'bundled install');
+  assert.match(res.stdout, /Installed or refreshed 8 skill\(s\)/u, 'bundled install must report eight skills');
+  assertReceipts(path.join(box.project, '.opencode', 'skills'), SKILL_IDS);
+  assertManagedGuide(
+    readFileSync(path.join(box.project, 'AGENTS.md'), 'utf8'), managedBlock(1), 'bundled install',
+  );
+});
+
+fixtureTest('a non-UTF-8 AGENTS.md is refused and left byte-for-byte unchanged', () => {
+  const box = createSandbox('non-utf8-guide');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  // A lone 0xE9 is invalid UTF-8: a lossy rewrite would replace these bytes.
+  const original = Buffer.concat([Buffer.from('# Project guide\n\n'), Buffer.from([0xe9]), Buffer.from(' latin-1 byte\n')]);
+  writeFileSync(path.join(box.project, 'AGENTS.md'), original);
+
+  const res = runInstaller(['--mode', 'local', '--repo', repo, '--project', box.project], {
+    cwd: box.root, env: box.env,
+  });
+  assertInstallerFailure(res, /not valid UTF-8/u, 'non-UTF-8 guide refusal');
+  assert.ok(
+    readFileSync(path.join(box.project, 'AGENTS.md')).equals(original),
+    'a refused guide must keep its exact bytes',
+  );
+  assert.ok(
+    !existsSync(path.join(box.project, '.opencode')),
+    'no .opencode directory may be created by a refused install',
+  );
+});
 
 fixtureTest('bootstrap fills an isolated home cache and a cache-source install succeeds', () => {
   const box = createSandbox('bootstrap-cache');
@@ -719,7 +765,7 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   assert.equal(receipt.version, 1, 'bootstrap receipt must use version 1');
   assert.match(receipt.digest, /^[a-f0-9]{64}$/u, 'bootstrap receipt must carry a sha256 digest');
   const cachedSkills = readdirSync(path.join(dest, '.cache', 'pack', 'skills')).sort();
-  assert.deepEqual(cachedSkills, [...SKILL_IDS].sort(), 'bootstrap cache must hold all seven skills');
+  assert.deepEqual(cachedSkills, [...SKILL_IDS].sort(), 'bootstrap cache must hold all eight skills');
 
   // Run the installer copy the bootstrap shipped, not the checkout's copy.
   const cacheInstall = runInstaller(['--mode', 'local', '--source', 'cache'], {
@@ -727,8 +773,8 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   });
   assertInstallerSuccess(cacheInstall, 'cache-source install');
   assert.match(
-    cacheInstall.stdout, /Installed or refreshed 7 skill\(s\)/u,
-    'cache install must report seven skills',
+    cacheInstall.stdout, /Installed or refreshed 8 skill\(s\)/u,
+    'cache install must report eight skills',
   );
   const agentsPath = path.join(box.project, 'AGENTS.md');
   assert.ok(existsSync(agentsPath), 'cache install must create the project guide');

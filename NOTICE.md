@@ -16,7 +16,9 @@ local designer skill. It is included under Apache-2.0 with the user's approval.
 Its `SKILL.md` was adjusted for this fork: references to omitted examples and
 the private research archive were removed; the update guidance now assigns
 updates to this bundle's pack installer; optional upstream skills that are not
-included are identified as external.
+included are identified as external. `motion-designer` is likewise first-party
+content authored by Cristi and bundled under Apache-2.0; it ships `SKILL.md`,
+`LIBRARY.md`, and `motion-kit.js`.
 
 The following upstream files are intentionally modified in this bundle:
 

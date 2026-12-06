@@ -1,0 +1,35 @@
+{
+  "name": "@cristi/animation-skills",
+  "version": "0.1.0",
+  "description": "Install the HyperFrames animation and filmmaking skills into an OpenCode project with one command.",
+  "bin": {
+    "animation-skills": "install.mjs"
+  },
+  "files": [
+    "install.mjs",
+    "pack/",
+    "bootstrap/",
+    "LICENSE",
+    "NOTICE.md",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/crxtixxx/hyperframes-workflow.git"
+  },
+  "keywords": [
+    "opencode",
+    "hyperframes",
+    "skills",
+    "video",
+    "animation",
+    "filmmaking"
+  ]
+}

@@ -1,12 +1,23 @@
 # HyperFrames workflow installer
 
-This private repository distributes a project-level OpenCode workflow: a local director and six upstream skill sources pinned to v0.9.72. The exact source, license, and exclusion details are in [NOTICE.md](NOTICE.md) and [LICENSE](LICENSE).
+This package distributes a project-level OpenCode workflow: eight skills — a local designer and motion designer plus six upstream skill sources pinned to v0.9.72. The exact source, license, and exclusion details are in [NOTICE.md](NOTICE.md) and [LICENSE](LICENSE).
+
+## Install with one command
+
+Run this from the project where you want the skills:
+
+```sh
+npx @cristi/animation-skills
+```
+
+The package carries the skill pack inside itself, so this needs no Git and no network. It writes the eight skills under `.opencode/skills/` and merges a managed block into the project's `AGENTS.md`, leaving any existing content in place. Running it again is a no-op.
 
 ## Requirements
 
 - Node.js 22 or newer.
-- Git for online installs (not required when installing from the saved cache).
-- Access to this private GitHub repository to clone it or fetch online sources. You can install with cached sources after obtaining the installer and cache.
+- The `npx` install needs no Git and no repository access: the skill pack ships inside the package.
+- Git is needed only for a checkout install or an explicit online source.
+- Access to the private GitHub repository is needed only for those checkout/online routes.
 
 ## Get the installer
 
@@ -50,7 +61,7 @@ Run the installer from the clone, targeting the project where you want the workf
 node "./hyperframes-workflow/install.mjs" --mode local --project "./my-film-project"
 ```
 
-The project directory must already exist. If `--project` is omitted, the current working directory is the destination. Local installs use online sources by default. To use the saved cache instead, the cache must first be populated by a full bootstrap install (menu option 3 or `--mode bootstrap`) in the same home directory and same OS user:
+The project directory must already exist. If `--project` is omitted, the current working directory is the destination. A local install uses the pack bundled with this installer when present (the npm/`npx` case), so it needs no Git; pass `--source online` to fetch the latest source, or `--source cache` to use the saved bootstrap cache. To use the saved cache, it must first be populated by a full bootstrap install (menu option 3 or `--mode bootstrap`) in the same home directory and same OS user:
 
 ```sh
 node "./hyperframes-workflow/install.mjs" --mode local --project "./my-film-project" --source cache
@@ -104,7 +115,7 @@ node "./hyperframes-workflow/install.mjs" --mode bootstrap
 
 The bootstrap installer places the skill and its cache at `~/Desktop/Hyperframes Video/Global-dir-test/.opencode/skills/install-hyperframes-skills/`. Its default behavior is to install from that cache. To fetch online sources for a project, explicitly request the online option when invoking the skill. To refresh the bootstrap's saved cache, run the installer again and choose menu option 3.
 
-Cache installs require a complete bootstrap install that has been initialized in the **same home directory and same OS user account** (menu option 3 or `--mode bootstrap`). Cloning the repository alone, or copying only the `.cache` folder, is not enough: the installer resolves the cache path from your home directory, verifies the bootstrap's install record, and refuses to use a cache that is missing, modified, or belongs to a different location. If the cache is missing or invalid, the installer says so and tells you to rerun option 3; it never falls back to online automatically.
+Cache installs require a complete bootstrap install that has been initialized in the **same home directory and same OS user account** (menu option 3 or `--mode bootstrap`). Cloning the repository alone, or copying only the `.cache` folder, is not enough: the installer resolves the cache path from your home directory, checks the cache against a recorded content digest, and refuses a cache that is missing or whose contents no longer match. This is a consistency check, not proof of who published the cache. If the cache is missing or invalid, the installer says so and tells you to rerun option 3; it never falls back to online automatically.
 
 The bootstrap folder in this distribution is a test/example location, not automatically discovered as a global skill by OpenCode from arbitrary projects. If you want OpenCode to discover a skills directory outside its normal locations, you may add a `skills` entry to your own OpenCode configuration, for example:
 
@@ -127,7 +138,7 @@ For an explicit model prompt, use a fresh request such as:
 Available command-line modes:
 
 ```text
---mode local [--project <existing dir>] [--source online|cache] [--repo <url or Git source>]
+--mode local [--project <existing dir>] [--source bundled|online|cache] [--repo <url or Git source>]
 --mode bootstrap [--repo <url or Git source>]
 --mode global
 --help
@@ -137,7 +148,7 @@ Noninteractive use prints a summary and returns an exit status suitable for scri
 
 ## What gets installed
 
-A local install places skills under `<project>/.opencode/skills/` and manages a block in the project's `AGENTS.md`. This release ships a fixed set of seven skill IDs; the installer only adds or refreshes those IDs and never prunes or deletes other skills, so anything you or another source put under `.opencode/skills/` stays in scope. Rendering needs the HyperFrames CLI and its local browser and FFmpeg dependencies. Provider sign-ins are needed only for the routes that use them. The installer does not set up these dependencies. “Offline” describes installing from the saved source cache, not every step of authoring or rendering a film.
+A local install places skills under `<project>/.opencode/skills/` and manages a block in the project's `AGENTS.md`. This release ships a fixed set of eight skill IDs; the installer only adds or refreshes those IDs and never prunes or deletes other skills, so anything you or another source put under `.opencode/skills/` stays in scope. Rendering needs the HyperFrames CLI and its local browser and FFmpeg dependencies. Provider sign-ins are needed only for the routes that use them. The installer does not set up these dependencies. “Offline” describes installing from the bundled pack or the saved source cache, not every step of authoring or rendering a film.
 
 The installer avoids overwriting conflicting content. It stops if it encounters a conflicting third-party or user-modified skill with the same ID, an existing `CLAUDE.md` without `AGENTS.md`, or symlink paths. Resolve the conflict yourself and retry; back up your project first. Existing `AGENTS.md` content is preserved, with the installer's managed block merged into it.
 
