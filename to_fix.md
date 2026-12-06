@@ -1,26 +1,26 @@
 # HyperFrames workflow backlog
 
-The installer adds seven skills and a managed `AGENTS.md` block to an OpenCode project. The installed workflow uses the separate HyperFrames CLI to make films. Keep `install.mjs` on Node.js with no npm dependencies; test and document the installer and CLI requirements separately.
+The installer adds eight skills and a managed `AGENTS.md` block to an OpenCode project. The eighth, `motion-designer`, supplies per-shot curves, timing, and motion devices; it is bundled, documented, and tested like the other seven. The installed workflow uses the separate HyperFrames CLI to make films. Keep `install.mjs` on Node.js with no npm dependencies; test and document the installer and CLI requirements separately.
 
 Work top to bottom. Treat the first section as the gate for unattended upgrades and routine use of paid narration. Audit IDs refer to the local [deep audit](.agents/Deep-Audit.md), where available.
 
 ## 1. Protect project files and paid narration
 
 - [x] **Implement installer regression tests.** Use built-in `node:test`, local Git fixture repositories, and isolated project, home, and temporary directories. Start with first and repeat installs, upgrades, conflict refusal for edited skills, unrelated file preservation, and an incomplete pack. Require no network, credentials, or live projects.
-- [x] **Install from a single verified cache generation** (DA-001). Stage from an immutable snapshot, or lock the cache while taking and verifying a snapshot. Test an overlapping refresh and install: the project must receive one coherent version, or no live files should change.
+- [x] **~~Install from a single verified cache generation~~ (DA-001). Superseded by the simple cache decision in section 2.**
 - [x] **Make interrupted upgrades recoverable** (DA-002). Record the planned changes and backup paths before the first live write. Test interruption during both project and bootstrap upgrades. The next run should be able to finish or roll back without losing an existing skill or guide.
 - [x] **Require explicit selection of a paid provider using the user’s own key** (DA-015). If the selected route is unavailable, explain why instead of switching payer or data destination. Use provider mocks to prove an available key alone never triggers a request.
 - [x] **Enforce the selected project’s spending cap before direct TTS calls** (DA-016). Pass the project through all provider paths. Decide and document how to handle providers whose costs cannot be measured against the cap. Test a zero-cap project launched from another working directory, with no billable calls.
 
 ## 2. Make installation and updates predictable
 
-- [ ] **Require a complete seven-skill bundle** (DA-004). Report missing IDs before writing anything.
-- [ ] **Make cache repair instructions usable** (DA-005). Distinguish a missing cache from a damaged installation. Provide a non-destructive archive-and-reinstall path that agrees with the installer’s overwrite protection.
+- [ ] **Require a complete eight-skill bundle** (DA-004). Report missing IDs before writing anything.
+- [ ] **Add `motion-designer` to the bundled pack.** Ship `SKILL.md`, `LIBRARY.md`, and `motion-kit.js`; add its ID to the installer allowlist and the complete-bundle check; include it in tests, the managed `AGENTS.md` block where relevant, and the installed skill list.
+- [ ] **Keep the cache simple and skill-only.** Store the downloaded pack at `~/Hyperframes-skill-cache`. Validate only that the expected file count and relative file names match; do not verify digests, receipts, locks, or immutable generations. Use the cache only for installer option 3; options 1 and 2 always clone the latest public GitHub source and never read it. Ensure a cache-source install uses the cache whether launched from the installed skill or a checkout. Replace the DA-001/DA-005-based cache safety work with this design and remove tests that only exercised the old bootstrap-receipt/overlapping-refresh model.
 - [ ] **Protect unmanaged `AGENTS.md` text** (DA-007). Reject invalid UTF-8 before writing or preserve unmanaged spans byte-for-byte. Test existing UTF-8, BOM, CRLF, and non-UTF-8 guides.
 - [ ] **Validate Git timeout configuration and generated launcher paths** (DA-006, DA-008). Report invalid timeout values directly. Verify the launcher works in paths with spaces and shell-significant characters on the supported shells.
 - [ ] **Define what install receipts cover** (DA-003). Decide whether changes to executable bits and empty directories count. If the receipt format changes, handle existing receipts explicitly and test upgrades on Windows and POSIX systems.
 - [ ] **Define staging and backup retention** (DA-012). Separate throwaway clone and staging files from recovery backups, and document what can be cleaned up after success, failure, or a no-op.
-- [ ] **Settle the bootstrap UX.** Decide whether the optional cache launcher needs a supported install location or stays an experimental feature. The current `Global-dir-test` path is a test location and the global menu option is a placeholder.
 
 ## 3. Pin and verify the workflow
 
@@ -38,4 +38,4 @@ Work top to bottom. Treat the first section as the gate for unattended upgrades 
 
 ## 5. Consider publishing an npm package
 
-- [ ] **Evaluate publishing to npm for `npx` installation, after user confirmation and further design review.** Choose a package name, distribution scope, supported Node versions, release-tag convention, package layout, and compatibility policy before publishing. Verify `npx` installation from a fresh cache with the same seven-skill bundle and managed `AGENTS.md` behavior. Do not treat an existing local installer receipt as publisher authentication, and do not publish without explicit user approval.
+- [ ] **Evaluate publishing to npm for `npx` installation, after user confirmation and further design review.** Choose a package name, distribution scope, supported Node versions, release-tag convention, package layout, and compatibility policy before publishing. Verify `npx` installation from a fresh cache with the same eight-skill bundle and managed `AGENTS.md` behavior. Do not treat an existing local installer receipt as publisher authentication, and do not publish without explicit user approval.
