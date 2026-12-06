@@ -24,7 +24,12 @@
 // published guide after the last-skill cut must keep the editor bytes while
 // only independently verified skills roll back; and a recovery interrupted
 // right after parking must restore the exact parked editor bytes on the next
-// run instead of silently the old guide.
+// run instead of silently the old guide. Three parked-path regressions
+// follow: an independent file dropped at the legacy fixed parked path just
+// before the park move is never renamed onto; an edit written through the
+// parked inode immediately before the old-guide link fails the final
+// verification closed with both paths named and keeps the journal; and a
+// populated legacy UUID parked path is reported and preserved as a conflict.
 // No network, credentials, real projects/home, or macOS tooling needed to
 // execute.
 
@@ -318,6 +323,74 @@ function writeParkEditPreload(box) {
   return pathToFileURL(file).href;
 }
 
+// --- Test-only legacy parked-path hook preload ------------------------------
+
+// Loaded with --import into the legacy-parked-path race recovery run: the
+// first rename whose source is the exact live fixture AGENTS.md (the
+// recovery's park move) first drops an independent file at the legacy fixed
+// parked path from the environment, then lets the original rename proceed —
+// which must go into the fresh private park directory and never rename onto
+// that legacy file. Exact fixture paths from the environment, no sleeps.
+const LEGACY_HOOK_PRELOAD = `
+import fs from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const liveGuide = process.env.HYPERFRAMES_TEST_PARK_AGENTS;
+const legacyPath = process.env.HYPERFRAMES_TEST_LEGACY_PARK;
+const bytes = process.env.HYPERFRAMES_TEST_LEGACY_BYTES;
+if (!liveGuide) throw new Error('HYPERFRAMES_TEST_PARK_AGENTS is required');
+if (!legacyPath) throw new Error('HYPERFRAMES_TEST_LEGACY_PARK is required');
+const originalRename = fs.rename;
+fs.rename = async (...args) => {
+  if (String(args[0]) === liveGuide) writeFileSync(legacyPath, bytes); // just before the park move
+  return originalRename.apply(fs, args);
+};
+syncBuiltinESMExports();
+`;
+
+function writeLegacyHookPreload(box) {
+  const file = path.join(box.root, 'drop-legacy-path-before-park.mjs');
+  writeFileSync(file, LEGACY_HOOK_PRELOAD);
+  return pathToFileURL(file).href;
+}
+
+// --- Test-only parked-edit-at-link preload ---------------------------------
+
+// Loaded with --import into the parked-editor resume run: the first hard link
+// into the exact live fixture AGENTS.md (the captured-old restore) first
+// edits the parked guide file from the environment with independent bytes —
+// a write through the parked inode after preflight and immediately before the
+// old-guide link — then lets the original link proceed. Exact fixture paths
+// from the environment, no sleeps.
+const PARK_EDIT_AT_LINK_PRELOAD = `
+import fs from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+
+const liveGuide = process.env.HYPERFRAMES_TEST_RESTORE_AGENTS;
+const parked = process.env.HYPERFRAMES_TEST_RESTORE_PARK;
+const bytes = process.env.HYPERFRAMES_TEST_RESTORE_BYTES;
+if (!liveGuide) throw new Error('HYPERFRAMES_TEST_RESTORE_AGENTS is required');
+if (!parked) throw new Error('HYPERFRAMES_TEST_RESTORE_PARK is required');
+let edited = false;
+const originalLink = fs.link;
+fs.link = async (...args) => {
+  if (!edited && String(args[1]) === liveGuide) {
+    edited = true;
+    writeFileSync(parked, bytes); // edit the parked object immediately before the link
+  }
+  return originalLink.apply(fs, args);
+};
+syncBuiltinESMExports();
+`;
+
+function writeParkEditAtLinkPreload(box) {
+  const file = path.join(box.root, 'edit-parked-before-restore-link.mjs');
+  writeFileSync(file, PARK_EDIT_AT_LINK_PRELOAD);
+  return pathToFileURL(file).href;
+}
+
 // --- Byte snapshots of the installed managed trees -------------------------
 
 const sha256 = (buffer) => createHash('sha256').update(buffer).digest('hex');
@@ -389,6 +462,21 @@ function savedMediaUseCopies(opencode) {
     .filter((entry) => entry.isDirectory() && entry.name !== 'skills')
     .map((entry) => path.join(opencode, entry.name, 'media-use', 'SKILL.md'))
     .filter((candidate) => existsSync(candidate));
+}
+
+// The interrupted transaction's parked guide: the unique fresh
+// guide-park-<suffix> directory under this transaction's own backup that
+// holds a populated AGENTS.md (empty mkdtemp attempts are ignored).
+function locateParkedGuide(backupDir) {
+  const parks = readdirSync(backupDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('guide-park-'))
+    .map((entry) => path.join(backupDir, entry.name, 'AGENTS.md'))
+    .filter((guide) => existsSync(guide));
+  assert.equal(
+    parks.length, 1,
+    `expected exactly one populated parked guide under ${backupDir}, found ${parks.length}: ${parks.join(', ') || 'none'}`,
+  );
+  return parks[0];
 }
 
 // --- Tests -----------------------------------------------------------------
@@ -789,7 +877,6 @@ function parkedEditorRestoreCase() {
   assert.equal(readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(2), 'parked editor: the guide must be published before recovery');
   const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
   const backupDir = path.join(opencode, plan.backup);
-  const parkedPath = path.join(backupDir, 'failed-AGENTS.md');
   const editorBytes = 'Editor bytes parked mid-recovery.\nMust come back exactly.\n';
 
   // First recovery: directory rollbacks run first, then the park move is
@@ -800,13 +887,15 @@ function parkedEditorRestoreCase() {
     preload: writeParkEditPreload(box),
   });
   sentinel(interrupted, 'parked editor first recovery');
+  // The unique park directory exists only after the interrupted park.
+  const parkedPath = locateParkedGuide(backupDir);
 
   // Known state: skills already rolled back, live guide absent, the exact
-  // editor bytes parked at the deterministic transaction-local path, the
-  // captured prior guide untouched, journal still active.
+  // editor bytes parked in the fresh private park directory, the captured
+  // prior guide untouched, journal still active.
   assert.equal(changedGenerations(box.project), 1, 'parked editor: the skills must already be at revision 1 after the interrupted recovery');
   assert.equal(existsSync(agents), false, 'parked editor: the live guide must be absent right after the park');
-  assert.equal(readFileSync(parkedPath, 'utf8'), editorBytes, 'parked editor: the editor bytes must sit at the deterministic parked path');
+  assert.equal(readFileSync(parkedPath, 'utf8'), editorBytes, 'parked editor: the editor bytes must sit in the private park directory');
   assert.equal(
     readFileSync(path.join(backupDir, 'AGENTS.md'), 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1),
     'parked editor: the captured prior guide must still be retained',
@@ -830,6 +919,148 @@ function parkedEditorRestoreCase() {
   assert.equal(existsSync(path.join(opencode, JOURNAL)), false, 'parked editor: the active transaction must be gone');
 }
 
+// Regression (race on the legacy fixed parked path): just before the
+// recovery's park move, an independent file appears at the legacy fixed
+// parked path. The fresh private park directory means that file is never
+// renamed onto or overwritten; recovery completes, restores the preserved
+// guide, and the independent contents survive byte-for-byte.
+function legacyParkedPathRaceCase() {
+  const { box, agents, opencode } = cutProject('legacy-race', 'lastSkill');
+  const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
+  const backupDir = path.join(opencode, plan.backup);
+  const legacyPath = path.join(backupDir, 'failed-AGENTS.md');
+  const legacyBytes = 'Independent file at the legacy parked path.\nMust never be renamed onto.\n';
+  const badRepo = path.join(box.root, 'missing-repo');
+
+  const recovery = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], {
+    cwd: box.root,
+    env: {
+      ...box.env,
+      HYPERFRAMES_TEST_PARK_AGENTS: agents,
+      HYPERFRAMES_TEST_LEGACY_PARK: legacyPath,
+      HYPERFRAMES_TEST_LEGACY_BYTES: legacyBytes,
+    },
+    preload: writeLegacyHookPreload(box),
+  });
+  badSource(recovery, 'legacy parked path race recovery');
+  assert.match(recovery.stdout, /Rolled back an interrupted install/u, 'legacy race: recovery must complete before the source failure');
+  assert.equal(
+    readFileSync(legacyPath, 'utf8'), legacyBytes,
+    'legacy race: the independent file at the legacy path must never be overwritten',
+  );
+  const parkedPath = locateParkedGuide(backupDir);
+  assert.equal(
+    readFileSync(parkedPath, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(2),
+    'legacy race: our publication must be parked in the fresh private directory',
+  );
+  assert.equal(
+    readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1),
+    'legacy race: the preserved guide must be restored',
+  );
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(snapshotManaged(box.project)).filter(([key]) => key !== 'AGENTS.md')),
+    skillEntries('.opencode/skills/', 1),
+    'legacy race: both changed skills must return to revision 1',
+  );
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), false, 'legacy race: the active transaction must be gone');
+}
+
+// Regression (write through the parked inode before the old-guide link): the
+// first recovery is interrupted right after the park; the resumed recovery
+// edits the parked file immediately before the restore link, so the final
+// verification must fail closed naming both paths and keep the journal; the
+// next retry must refuse rather than silently close over the edited park.
+function parkedEditBeforeRestoreCase() {
+  const { box, agents, opencode } = cutProject('park-edit-resume', 'lastSkill');
+  const badRepo = path.join(box.root, 'missing-repo');
+
+  // (1) Recovery interrupted immediately after the park move.
+  const parkCut = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], {
+    cwd: box.root,
+    env: { ...box.env, HYPERFRAMES_TEST_KILL_SRC: agents },
+    preload: writeKillPreload(box),
+  });
+  sentinel(parkCut, 'park edit resume park cut');
+  const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
+  const backupDir = path.join(opencode, plan.backup);
+  const parkedPath = locateParkedGuide(backupDir);
+  assert.equal(existsSync(agents), false, 'park edit resume: the live guide must be absent right after the park');
+  assert.equal(
+    readFileSync(parkedPath, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(2),
+    'park edit resume: our publication must be parked intact',
+  );
+  assert.equal(changedGenerations(box.project), 1, 'park edit resume: the skills must already be at revision 1');
+  assert.equal(
+    readFileSync(path.join(backupDir, 'AGENTS.md'), 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1),
+    'park edit resume: the captured prior guide must still be retained',
+  );
+
+  // (2) Resumed recovery: the parked file is edited immediately before the
+  // captured-old restore link; the final verification must fail closed.
+  const editedBytes = 'Edited through the parked inode before the restore link.\nMust not be hidden.\n';
+  const resume = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], {
+    cwd: box.root,
+    env: {
+      ...box.env,
+      HYPERFRAMES_TEST_RESTORE_AGENTS: agents,
+      HYPERFRAMES_TEST_RESTORE_PARK: parkedPath,
+      HYPERFRAMES_TEST_RESTORE_BYTES: editedBytes,
+    },
+    preload: writeParkEditAtLinkPreload(box),
+  });
+  assert.ok(!resume.error, `park edit resume: the resume run must execute\n${diagnostics(resume)}`);
+  assert.notEqual(resume.status, 0, `park edit resume: the final verification must fail closed\n${diagnostics(resume)}`);
+  const resumeOut = `${resume.stdout ?? ''}${resume.stderr ?? ''}`;
+  assert.ok(resumeOut.includes(parkedPath), `park edit resume: the failure must name the parked path\n${diagnostics(resume)}`);
+  assert.ok(resumeOut.includes(agents), `park edit resume: the failure must name the live path\n${diagnostics(resume)}`);
+  assert.match(resumeOut, /journal remains/u, `park edit resume: the journal must be kept\n${diagnostics(resume)}`);
+  assert.equal(
+    readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1),
+    'park edit resume: the restored guide must be live after the link ran',
+  );
+  assert.equal(readFileSync(parkedPath, 'utf8'), editedBytes, 'park edit resume: the edited parked bytes must be retained');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), true, 'park edit resume: the active transaction must remain');
+
+  // (3) The next retry must refuse rather than silently close over the
+  // edited parked object, and change no bytes.
+  const retry = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], { cwd: box.root, env: box.env });
+  assert.ok(!retry.error, `park edit retry: the retry must execute\n${diagnostics(retry)}`);
+  assert.notEqual(retry.status, 0, `park edit retry: must refuse rather than silently close\n${diagnostics(retry)}`);
+  const retryOut = `${retry.stdout ?? ''}${retry.stderr ?? ''}`;
+  assert.ok(retryOut.includes(parkedPath), `park edit retry: must report the parked path\n${diagnostics(retry)}`);
+  assert.ok(retryOut.includes(agents), `park edit retry: must report the live path\n${diagnostics(retry)}`);
+  assert.doesNotMatch(retryOut, /must be an existing regular directory/u, 'park edit retry: the refusal must not be the source error');
+  assert.equal(readFileSync(agents, 'utf8'), PROJECT_GUIDE_SEED + managedBlock(1), 'park edit retry: the live bytes must be unchanged');
+  assert.equal(readFileSync(parkedPath, 'utf8'), editedBytes, 'park edit retry: the parked bytes must be unchanged');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), true, 'park edit retry: the active transaction must remain');
+}
+
+// Regression (legacy UUID parked path compatibility + conflict): a populated
+// legacy parked file from an older build under the validated backup must be
+// discovered, reported with its path, never chosen over silently, and its
+// contents preserved while the journal stays active and no live byte moves.
+function legacyUuidParkConflictCase() {
+  const { box, agents, opencode } = cutProject('legacy-uuid', 'lastSkill');
+  const plan = JSON.parse(readFileSync(path.join(opencode, JOURNAL), 'utf8'));
+  const backupDir = path.join(opencode, plan.backup);
+  const legacyPath = path.join(backupDir, 'failed-AGENTS.md-aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+  const legacyBytes = 'Legacy parked file from an older build.\n';
+  writeFileSync(legacyPath, legacyBytes);
+  const liveAfterCut = snapshotManaged(box.project);
+  const badRepo = path.join(box.root, 'missing-repo');
+
+  const refusal = run(['--mode', 'local', '--repo', badRepo, '--project', box.project], { cwd: box.root, env: box.env });
+  assert.ok(!refusal.error, `legacy uuid: the refusal run must execute\n${diagnostics(refusal)}`);
+  assert.notEqual(refusal.status, 0, `legacy uuid: the installer must refuse for the ambiguity\n${diagnostics(refusal)}`);
+  const output = `${refusal.stdout ?? ''}${refusal.stderr ?? ''}`;
+  assert.ok(output.includes(legacyPath), `legacy uuid: must report the legacy parked path\n${diagnostics(refusal)}`);
+  assert.match(output, /parked-guide candidates|parked guide/u, `legacy uuid: must refuse for the parked ambiguity\n${diagnostics(refusal)}`);
+  assert.doesNotMatch(output, /must be an existing regular directory/u, 'legacy uuid: the refusal must not be the source error');
+  assert.deepEqual(snapshotManaged(box.project), liveAfterCut, 'legacy uuid: no live managed byte may change');
+  assert.equal(readFileSync(legacyPath, 'utf8'), legacyBytes, 'legacy uuid: the legacy contents must be preserved');
+  assert.equal(existsSync(path.join(opencode, JOURNAL)), true, 'legacy uuid: the active transaction must remain');
+}
+
 const CASES = [
   ['project upgrade cut at the media-use promotion recovers the missing component', () => projectCase('gap')],
   ['project upgrade cut at the live guide promotion recovers partial old/new state', () => projectCase('guide')],
@@ -841,6 +1072,9 @@ const CASES = [
   ['upgrade with a concurrent guide save keeps user bytes and leaves old generations intact', () => concurrentCase('upgrade')],
   ['external guide save after the last-skill cut keeps editor bytes and rolls back only verified skills', externalGuideEditCase],
   ['recovery interrupted after parking restores the exact editor guide and closes the journal', parkedEditorRestoreCase],
+  ['legacy parked path race during the park move never overwrites independent contents', legacyParkedPathRaceCase],
+  ['editing the parked guide before the old-guide link fails closed and keeps the journal', parkedEditBeforeRestoreCase],
+  ['a populated legacy UUID parked path is reported and preserved as a conflict', legacyUuidParkConflictCase],
 ];
 
 for (const [name, runCase] of CASES) fixtureTest(name, runCase);

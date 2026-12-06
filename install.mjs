@@ -653,10 +653,12 @@ async function copyTree(source, dest) {
 // validity-checks any requested source, then continues.
 
 const JOURNAL_NAME = '.hyperframes-install-transaction.json';
-// Deterministic transaction-local parked guide: each transaction has its own
-// backup directory, so this name cannot collide with another transaction's,
-// and renameToAbsent still refuses any pre-existing object.
-const PARKED_GUIDE_NAME = 'failed-AGENTS.md';
+// Parked-guide naming: this build parks only inside a fresh mkdtemp
+// guide-park-<suffix> directory under the transaction's own backup. The
+// legacy fixed/UUID parked names are recognized read-only for compatibility
+// and are never written, renamed onto, or deleted. No journal version bump.
+const GUIDE_PARK_PREFIX = 'guide-park-';
+const LEGACY_PARK_PATTERN = /^failed-AGENTS\.md(?:-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?$/u;
 const PLAN_VERSION = 1;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
@@ -873,9 +875,14 @@ async function recoverPending(opencode, expectedKind) {
   // Phase 2 — the guide, when the plan has one, with its own rules.
   const guideEntry = plan.entries.find((entry) => entry.id === 'AGENTS.md');
   const notes = [];
+  // Parked-guide observations collected by preflight/mutation, verified
+  // immediately before the journal is archived.
+  const parkChecks = [];
   let guideDecision = null;
   if (guideEntry) {
-    guideDecision = await preflightGuide(plan, opencode, guideEntry, { allSkillsOld, scratch, backup, journalPath, notes });
+    guideDecision = await preflightGuide(plan, opencode, guideEntry, {
+      allSkillsOld, scratch, backup, journalPath, notes, parkChecks,
+    });
   }
   // Phase 3 — mutations: directories first (reverse of promotion), then the
   // guide last.
@@ -910,11 +917,86 @@ async function recoverPending(opencode, expectedKind) {
       await rename(backupPath, live);
     }
   }
-  if (guideDecision) await mutateGuide(guideDecision, { scratch, backup, journalPath });
+  if (guideDecision) await mutateGuide(guideDecision, { scratch, backup, journalPath, parkChecks });
+  // Final parked-object verification, after every guide link and immediately
+  // before the journal is archived: a write through a parked inode after
+  // preflight fails closed here with both paths named. A writer holding an
+  // open descriptor could still change parked bytes after this check; such
+  // late changes remain visible in the retained artifacts — recovery never
+  // overwrites the live guide to resolve them.
+  for (const check of parkChecks) {
+    let unchanged = false;
+    try {
+      const fp = await planFingerprint(check.park, false);
+      const info = await lstat(check.park, { bigint: true });
+      unchanged = fp === check.fp && info.isFile() && !info.isSymbolicLink()
+        && String(info.dev) === check.dev && String(info.ino) === check.ino;
+    } catch {
+      unchanged = false;
+    }
+    if (!unchanged) {
+      fail(`Interrupted-install recovery stopped before closing: the parked guide at ${check.park} changed after it was verified `
+        + `(live guide path ${check.live}); both paths are preserved; restore consistent bytes, then rerun the installer; `
+        + `the journal remains at ${journalPath}.`);
+    }
+  }
   await renameToAbsent(journalPath, path.join(backup, 'rolled-back-transaction.json'), 'Rolled-back transaction record');
   for (const note of notes) console.log(note);
   console.log(`Rolled back an interrupted install; preserved state restored. Recovery artifacts retained under ${backup}.`);
   return true;
+}
+
+// Finds at most one populated parked-guide candidate under the validated
+// transaction backup: fresh guide-park-<suffix> directories this build
+// creates (empty attempts — interrupted before the rename — are ignored)
+// plus the legacy fixed/UUID parked files older builds wrote. Multiple
+// populated candidates or malformed candidate types are an ambiguity: the
+// caller fails with the paths and keeps the journal rather than choosing.
+async function discoverGuideParks(backup, journalPath) {
+  const populated = [];
+  const bad = [];
+  const mark = (target, why) => bad.push(`${target} (${why})`);
+  for (const name of await readdir(backup)) {
+    const full = path.join(backup, name);
+    if (name.startsWith(GUIDE_PARK_PREFIX)) {
+      const info = await lstat(full);
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        mark(full, 'not a directory');
+        continue;
+      }
+      const guide = path.join(full, 'AGENTS.md');
+      let guideInfo = null;
+      try {
+        guideInfo = await lstat(guide);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      if (guideInfo === null) continue; // empty attempt: interrupted before the rename
+      if (guideInfo.isSymbolicLink() || !guideInfo.isFile()) {
+        mark(guide, 'not a regular file');
+        continue;
+      }
+      populated.push(guide);
+    } else if (LEGACY_PARK_PATTERN.test(name)) {
+      const info = await lstat(full);
+      if (info.isSymbolicLink() || !info.isFile()) {
+        mark(full, 'not a regular legacy parked file');
+        continue;
+      }
+      populated.push(full);
+    }
+  }
+  if (bad.length) {
+    fail(`Interrupted-install recovery found a malformed parked-guide candidate under ${backup}: ${bad.join('; ')}. `
+      + 'Nothing was modified; restore consistent state, then rerun the installer; '
+      + `the journal remains at ${journalPath}.`);
+  }
+  if (populated.length > 1) {
+    fail(`Interrupted-install recovery found ${populated.length} populated parked-guide candidates under ${backup}: ${populated.join(', ')}. `
+      + 'Refusing to choose between them; nothing was modified; restore consistent state, then rerun the installer; '
+      + `the journal remains at ${journalPath}.`);
+  }
+  return populated[0] ?? null;
 }
 
 // Guide preflight: decides without mutating how the guide returns to its
@@ -923,7 +1005,7 @@ async function recoverPending(opencode, expectedKind) {
 // gone; a live file with matching bytes on another inode is a concurrent
 // creation and is never treated as ours. Never overwrites the live name.
 async function preflightGuide(plan, opencode, entry, context) {
-  const { allSkillsOld, scratch, backup, journalPath, notes } = context;
+  const { allSkillsOld, scratch, backup, journalPath, notes, parkChecks } = context;
   const { live, backup: captured } = planTargets(plan, opencode, entry.id);
   const refuse = (why) => fail(
     `Interrupted-install recovery cannot restore the guide at ${live}: ${why}. `
@@ -932,26 +1014,59 @@ async function preflightGuide(plan, opencode, entry, context) {
   );
   const liveFp = await planFingerprint(live, false);
   const capturedFp = await planFingerprint(captured, false);
-  if (liveFp === null) {
-    // A parked object from an interrupted park-restore is inspected first —
-    // before the fresh-absence case even when old is null — so actual editor
-    // bytes are never silently stranded in the transaction backup.
-    const parked = path.join(backup, PARKED_GUIDE_NAME);
-    const parkedFp = await planFingerprint(parked, false);
-    if (parkedFp !== null) {
-      const parkedInfo = await lstat(parked, { bigint: true });
-      const parkedIsOurs = parkedFp === entry.next
-        && String(parkedInfo.dev) === entry.dev && String(parkedInfo.ino) === entry.ino;
-      if (!parkedIsOurs) {
-        // The parked object is the actual concurrent edit: restore that real
-        // file itself, retain the backup, and report the concurrent edit.
-        notes.push(`The concurrent guide edit parked at ${parked} was restored to ${live}; only the interrupted install's own work was rolled back.`);
-        return { entry, live, captured, action: 'restore-link', source: parked, required: parkedFp };
-      }
-      // Our own parked guide: fresh absence needs no restore; otherwise the
-      // captured-old restore below applies unchanged.
-      if (entry.old === null) return { entry, live, captured, action: 'none' };
+  // Always inspect any populated parked guide — even when the live name is
+  // occupied — and remember its exact observed bytes and identity for the
+  // final verification before the journal is archived.
+  const parkedGuide = await discoverGuideParks(backup, journalPath);
+  if (parkedGuide !== null) {
+    let parkedFp;
+    let parkedInfo;
+    try {
+      parkedFp = await planFingerprint(parkedGuide, false);
+      parkedInfo = await lstat(parkedGuide, { bigint: true });
+    } catch {
+      fail(`Interrupted-install recovery found the parked guide at ${parkedGuide} unreadable; nothing was modified; `
+        + `restore consistent state, then rerun the installer; the journal remains at ${journalPath}.`);
     }
+    parkChecks.push({
+      park: parkedGuide, live, fp: parkedFp,
+      dev: String(parkedInfo.dev), ino: String(parkedInfo.ino),
+    });
+    const parkedIsOurs = parkedFp === entry.next
+      && String(parkedInfo.dev) === entry.dev && String(parkedInfo.ino) === entry.ino;
+    if (liveFp !== null) {
+      // Live is present together with a populated park.
+      const liveInfo = await lstat(live, { bigint: true });
+      const sameRestoredInode = String(liveInfo.dev) === String(parkedInfo.dev)
+        && String(liveInfo.ino) === String(parkedInfo.ino);
+      if (sameRestoredInode) {
+        // The restore already linked this exact object into place; keep both
+        // names and let the final verification close the transaction.
+        return { entry, live, captured, action: 'close-keep' };
+      }
+      if (liveFp === entry.old && parkedIsOurs) {
+        // A completed park-restore that stopped before the journal archived:
+        // the preserved guide is live and our parked artifact is retained.
+        return { entry, live, captured, action: 'none' };
+      }
+      // An edited or foreign parked object alongside a different live guide
+      // must never be closed silently; keep both and report the paths.
+      fail(`Interrupted-install recovery cannot close with the parked guide at ${parkedGuide} and a different live guide at ${live}; `
+        + `both are preserved; restore consistent bytes, then rerun the installer; the journal remains at ${journalPath}.`);
+    }
+    // Live is missing: restore the actual parked editor bytes, or resume the
+    // captured-old restore below when the parked object is our own.
+    if (!parkedIsOurs) {
+      // The parked object is the actual concurrent edit: restore that real
+      // file itself, retain the backup, and report the concurrent edit.
+      notes.push(`The concurrent guide edit parked at ${parkedGuide} was restored to ${live}; only the interrupted install's own work was rolled back.`);
+      return { entry, live, captured, action: 'restore-link', source: parkedGuide, required: parkedFp };
+    }
+    if (entry.old === null) return { entry, live, captured, action: 'none' };
+    // Our own parked guide with a prior guide: the captured-old restore
+    // below applies unchanged.
+  }
+  if (liveFp === null) {
     if (entry.old === null) return { entry, live, captured, action: 'none' };
     if (capturedFp === null) {
       refuse(`the prior guide was moved to ${captured} but that file is missing`);
@@ -994,7 +1109,7 @@ async function preflightGuide(plan, opencode, entry, context) {
 // preserved.
 async function mutateGuide(decision, context) {
   const { entry, live, captured, action, required, source } = decision;
-  const { scratch, backup, journalPath } = context;
+  const { scratch, backup, journalPath, parkChecks } = context;
   const stop = (why) => fail(
     `Interrupted-install recovery stopped at the guide: ${why}. `
       + `Both copies are preserved (live ${live}, captured ${captured}; stage ${scratch}, backup ${backup}); `
@@ -1025,8 +1140,13 @@ async function mutateGuide(decision, context) {
   if (required !== null && (await planFingerprint(captured, false)) !== required) {
     stop(`the captured guide at ${captured} changed`);
   }
-  const parked = path.join(backup, PARKED_GUIDE_NAME);
-  await renameToAbsent(live, parked, 'Parked guide');
+  // Park into a fresh, unique private directory inside this transaction's own
+  // backup: mkdtemp's never-used namespace (mode 0700 by facility) makes the
+  // rename atomic with no destination to clobber. The legacy fixed/UUID
+  // parked names are never written, renamed onto, or deleted.
+  const parkDir = await mkdtemp(path.join(backup, GUIDE_PARK_PREFIX));
+  const parked = path.join(parkDir, 'AGENTS.md');
+  await rename(live, parked);
   const parkedInfo = await lstat(parked, { bigint: true });
   const parkedFp = await planFingerprint(parked, false);
   const intact = parkedFp === entry.next
@@ -1043,6 +1163,12 @@ async function mutateGuide(decision, context) {
     }
     stop(`the parked guide at ${parked} changed after it was checked`);
   }
+  // Remember the exact verified parked object for the final check before the
+  // journal is archived.
+  parkChecks.push({
+    park: parked, live, fp: parkedFp,
+    dev: String(parkedInfo.dev), ino: String(parkedInfo.ino),
+  });
   if (required !== null) {
     try {
       await link(captured, live);
