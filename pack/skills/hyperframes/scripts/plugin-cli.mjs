@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Every skill starts the CLI through this file, from the user's project. A plugin install pins the
-// release in its manifest; a standalone skill install takes the newest release from npm.
+// release in its manifest; a standalone skill install runs this pack's pinned release by default,
+// and `--cli-version latest` (or an exact version) overrides it.
 import "./lib/windows-exe-search.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -23,7 +24,12 @@ const manifests = [
 // projects received from someone else, so a pin copied from a project never runs a CLI without them.
 // Desktop's release checks read this line from the published package, so it stays a string literal.
 const CLI_FLOOR = "0.9.68";
-export const STANDALONE_CLI = `hyperframes@>=${CLI_FLOOR}`;
+// The exact release this SuperReels pack is validated against, and what a standalone selection runs
+// by default. The pack installer advances it with the bundle; an upstream plugin manifest or an
+// explicit `--cli-version latest` still overrides it, so a true upstream standalone install keeps
+// its own newest-compatible behaviour.
+const PINNED_CLI = "0.9.72";
+export const STANDALONE_CLI = `hyperframes@${PINNED_CLI}`;
 
 const realOrResolved = (path) => {
   try {
@@ -150,6 +156,10 @@ export function invocation(
     if (!version && release) env.HYPERFRAMES_STANDALONE_CLI_VERSION = release;
     return { command: node, args: args.slice(1), env, cwd };
   }
+  // The pinned default is routed through the same floor validation as an explicit
+  // --cli-version selection, so a future bump below the floor fails here instead of
+  // running an unprotected release. Output is unchanged for a valid pin.
+  if (!version && !release) standaloneRelease(PINNED_CLI);
   const cliArgs = ["--yes", release ? `hyperframes@${release}` : STANDALONE_CLI, ...args];
   const cliEnv = { ...childEnv, HYPERFRAMES_PLUGIN_CWD: cwd };
   const npxCwd = npmCwd ?? npmFolder();

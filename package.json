@@ -1,12 +1,14 @@
 {
-  "name": "@cristi/animation-skills",
+  "name": "superreels",
   "version": "0.1.0",
-  "description": "Install the HyperFrames animation and filmmaking skills into an OpenCode project with one command.",
+  "description": "SuperReels installs an animation and filmmaking workflow for OpenCode, powered by HyperFrames.",
   "bin": {
-    "animation-skills": "install.mjs"
+    "superreels": "install.mjs"
   },
   "files": [
     "install.mjs",
+    "harnesses.mjs",
+    "global-picker.mjs",
     "pack/",
     "bootstrap/",
     "LICENSE",

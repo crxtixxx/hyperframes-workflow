@@ -66,14 +66,36 @@ contract inside it still wins on any contract question. Read both as one loop, n
 ## 1. Where the truth lives
 
 ```bash
-# The tool's skill root. (Not the film's hyperframes/<slug>/output folder.)
-HF="$(npm root -g)/hyperframes/dist/skills/hyperframes"
+# <SKILLS> is the folder that holds the loaded skill folders, so this designer is
+# "<SKILLS>/hyperframes-designer" and the bundled `hyperframes` sibling is "$SKILLS/hyperframes".
+# Read the bundled sibling first; the global CLI's copy is a fallback only when it is absent.
+SKILLS="<SKILLS>"
+HF="$SKILLS/hyperframes"
+[ -d "$HF" ] || HF="$(npm root -g)/hyperframes/dist/skills/hyperframes"
+
+# Every `npx hyperframes <command>` in this pack means the bundled launcher below, run from
+# the person's project — never a bare `npx hyperframes` in the project:
+node "$SKILLS/hyperframes/scripts/plugin-cli.mjs" <command>
 ```
 
-Run the CLI as `npx hyperframes <command>`. If `$HF` does not exist — an `npx`-only or
-project-local install — the paths below are still the same, relative to the `hyperframes`
-skill's own folder. This fork is updated by its pack installer; do not use
-`npx hyperframes skills update` to replace or update the fork's skills.
+**The bundled siblings are this fork's source of truth.** `$HF/…` below resolves to the
+`hyperframes` skill that shipped beside this designer — the copy validated with these
+instructions — not the global install. Only when there is no bundled sibling (a CLI-only install,
+such as `npx`-only) read the global CLI's copy at
+`$(npm root -g)/hyperframes/dist/skills/hyperframes`; the paths are the same either way.
+
+**One invocation convention.** Every `npx hyperframes <command>` here and in the sibling
+skills means the launcher above, run in the person's project
+([rules]($HF/references/plugin-installation.md)): never a bare `npx hyperframes` in the
+project, and never a project's own scripts or wrappers.
+
+**This pack owns its updates and its CLI release.** These eight skills and the launcher are
+receipt-managed by the SuperReels pack installer, which carries the tested HyperFrames CLI
+release the pack is validated against and pins it in the launcher (`hyperframes@0.9.72`). The
+launcher selects that pinned release by default. Update the skills by re-running the pack
+installer; never `npx hyperframes skills update` to replace or update these forked copies, and
+do not let the official CLI's skill updater overwrite them. To leave the pinned release for a
+single run, pass `--cli-version latest` (or an exact newer version) on the launcher.
 
 | Read | For |
 | --- | --- |
@@ -99,8 +121,8 @@ trusting a list here; it grows. Everything else is a file above.
 | Sibling skill | Reach it by | For |
 | --- | --- | --- |
 | `hyperframes-registry` | `npx hyperframes catalog` → `add` | the blocks and components library, installed as editable source (`catalog --json` reports the current count). Search before hand-building a named visual. |
-| `media-use` | `npx hyperframes media-use …`, `npx hyperframes media-treatment …` | music, sound effects, images, icons, logos, voiceover, transcripts, cutouts, colour grades. Doc at `$(npm root -g)/hyperframes/dist/skills/media-use/SKILL.md`. |
-| `hyperframes-cli` | `npx hyperframes <cmd> --help`, `npx hyperframes docs <topic>` | every command, its flags, its JSON, and recovery from a failure. Doc at `$(npm root -g)/hyperframes/dist/skills/hyperframes-cli/SKILL.md`. |
+| `media-use` | `npx hyperframes media-use …`, `npx hyperframes media-treatment …` | music, sound effects, images, icons, logos, voiceover, transcripts, cutouts, colour grades. Doc at the bundled `$SKILLS/media-use/SKILL.md` (global fallback below `$(npm root -g)/hyperframes/dist/skills/`). |
+| `hyperframes-cli` | `npx hyperframes <cmd> --help`, `npx hyperframes docs <topic>` | every command, its flags, its JSON, and recovery from a failure. Doc at the bundled `$SKILLS/hyperframes-cli/SKILL.md` (global fallback below `$(npm root -g)/hyperframes/dist/skills/`). |
 | `reverse-any-video` | `npx hyperframes reverse start` | a video to rebuild as an editable project, checked against the original frame by frame. Needs a HeyGen sign-in. |
 | `style-sampling` | `npx hyperframes templates pull <slug>` | a new episode in a proven style (collage explainer, finance explainer, 3D brand, …). The slug comes from the skill; Pro templates. |
 

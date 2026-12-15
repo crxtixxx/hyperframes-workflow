@@ -23,15 +23,46 @@ const BEGIN = '<!-- hyperframes-workflow:start -->';
 const END = '<!-- hyperframes-workflow:end -->';
 const SELF = fileURLToPath(import.meta.url);
 const MAX_OUTPUT = 16 * 1024;
+// Git deadline: the default applies when HYPERFRAMES_GIT_TIMEOUT_MS is unset;
+// the maximum is Node's largest accepted setTimeout delay (2^31 - 1 ms).
+const DEFAULT_GIT_TIMEOUT_MS = 180_000;
+const MAX_GIT_TIMEOUT_MS = 2_147_483_647;
+// The installer skill's read-only update check is deliberately short so an
+// offline or slow upstream cannot stall a project install. Tests may shorten
+// it with the same validated HYPERFRAMES_GIT_TIMEOUT_MS variable.
+const DEFAULT_UPDATE_CHECK_TIMEOUT_MS = 5_000;
+const NEW_LAUNCHER_ID = 'install-superreels';
+const CACHE_MARKER_NAME = '.superreels-cache.json';
+const CACHE_CURRENT_NAME = 'current.json';
+const CACHE_MARKER = { version: 1, kind: 'superreels-cache' };
+const GIT_REVISION_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+const CONTENT_ID_PATTERN = /^sha256:[a-f0-9]{64}$/u;
+
+// Static Option 2 harness roster. Only entries whose user-global discovery
+// paths are confirmed belong here; Option 3 owns the broader registry.
+const HARNESS_DEFINITIONS = [
+  { id: 'opencode', displayName: 'OpenCode', canonicalAgents: true },
+  { id: 'codex', displayName: 'Codex', canonicalAgents: true },
+  { id: 'claude-code', displayName: 'Claude Code', canonicalAgents: false },
+];
+const HARNESS_IDS = HARNESS_DEFINITIONS.map((harness) => harness.id);
 
 function usage() {
-  return `Usage:
+  return `SuperReels installer
+
+Usage:
   node install.mjs --mode local [--project <dir>] [--source bundled|online|cache] [--repo <https-url-or-local-path>]
+  node install.mjs --mode bootstrap [--harness opencode|codex|claude-code] [--repo <https-url-or-local-path>]
+  node install.mjs --mode legacy-bootstrap [--repo <https-url-or-local-path>]
+  node install.mjs --mode resolve-project --project <dir>
+  node install.mjs --mode cache-check --project <dir> [--confirm-home]
+  node install.mjs --mode cache-refresh --project <dir> --revision <git-revision> [--confirm-home]
+  node install.mjs --mode cache-install --project <dir> [--confirm-home]
   node install.mjs --mode global
-  node install.mjs --mode bootstrap [--repo <https-url-or-local-path>]
   node install.mjs --help
 
-Bare interactive mode offers project install, global placeholder, or global bootstrap.
+Bare interactive mode offers project install, the SuperReels installer skill
+and cache, or the global multi-harness skill install.
 Local installs default to the current working directory as the target project.
 With no --source, the pack bundled beside this installer is used when present;
 otherwise sources are fetched online.
@@ -55,6 +86,9 @@ function parse(argv) {
         project: { type: 'string' },
         source: { type: 'string' },
         repo: { type: 'string' },
+        harness: { type: 'string' },
+        revision: { type: 'string' },
+        'confirm-home': { type: 'boolean' },
         help: { type: 'boolean', short: 'h' },
       },
     });
@@ -63,7 +97,7 @@ function parse(argv) {
   }
   const { values, positionals } = parsed;
   if (positionals.length) fail(`Unexpected argument: ${positionals[0]}\n\n${usage()}`);
-  for (const name of ['mode', 'project', 'source', 'repo']) {
+  for (const name of ['mode', 'project', 'source', 'repo', 'harness', 'revision']) {
     if (Object.hasOwn(values, name) && values[name].trim() === '') {
       fail(`--${name} requires a non-empty value.`);
     }
@@ -73,11 +107,39 @@ function parse(argv) {
     return { help: true };
   }
   if (!values.mode) fail(`--mode is required when using flags.\n\n${usage()}`);
-  if (!['local', 'global', 'bootstrap'].includes(values.mode)) fail(`Invalid --mode: ${values.mode}`);
+  const modes = [
+    'local', 'global', 'bootstrap', 'legacy-bootstrap',
+    'resolve-project', 'cache-check', 'cache-refresh', 'cache-install',
+  ];
+  if (!modes.includes(values.mode)) fail(`Invalid --mode: ${values.mode}`);
+  const has = (name) => Object.hasOwn(values, name);
+  const forbid = (names) => {
+    for (const name of names) {
+      if (has(name)) fail(`--mode ${values.mode} does not accept --${name}.`);
+    }
+  };
   if (values.mode === 'global') {
-    if (values.project || values.source || values.repo) fail('--mode global accepts no other options.');
+    forbid(['project', 'source', 'repo', 'harness', 'revision', 'confirm-home']);
   } else if (values.mode === 'bootstrap') {
-    if (values.project || values.source) fail('--mode bootstrap accepts only --repo.');
+    forbid(['project', 'source', 'revision', 'confirm-home']);
+    if (has('harness') && !HARNESS_IDS.includes(values.harness)) {
+      fail(`Invalid --harness: ${values.harness}. Choose ${HARNESS_IDS.join(', ')}.`);
+    }
+  } else if (values.mode === 'legacy-bootstrap') {
+    forbid(['project', 'source', 'harness', 'revision', 'confirm-home']);
+  } else if (values.mode === 'resolve-project') {
+    forbid(['source', 'repo', 'harness', 'revision', 'confirm-home']);
+    if (!has('project')) fail('--mode resolve-project requires --project <dir>.');
+  } else if (values.mode === 'cache-check' || values.mode === 'cache-install') {
+    forbid(['source', 'repo', 'harness', 'revision']);
+    if (!has('project')) fail(`--mode ${values.mode} requires --project <dir>.`);
+  } else if (values.mode === 'cache-refresh') {
+    forbid(['source', 'repo', 'harness']);
+    if (!has('project')) fail('--mode cache-refresh requires --project <dir>.');
+    if (!has('revision')) fail('--mode cache-refresh requires --revision <approved git revision>.');
+    if (!GIT_REVISION_PATTERN.test(values.revision)) {
+      fail('--revision must be a 40- or 64-character lowercase hexadecimal Git revision.');
+    }
   } else {
     if (values.source && !['bundled', 'online', 'cache'].includes(values.source)) fail('--source must be bundled, online, or cache.');
     if (values.source === 'cache' && values.repo) fail('--repo cannot be used with --source cache.');
@@ -231,6 +293,54 @@ async function assertNoPortableNameCollision(parent, name) {
   }
 }
 
+// A top-level SKILL.md must carry YAML frontmatter whose name matches its
+// directory id and whose description is short and nonempty. This is the
+// adoption-time contract common to the supported harnesses; a pack that
+// violates it must be refused before any copy.
+const SKILL_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
+// Unquotes a frontmatter scalar without a YAML dependency. Plain scalars are
+// returned trimmed; a matching pair of quotes is stripped; a folded (`>`) or
+// literal (`|`) block scalar collects its indented continuation lines. The
+// shipped frontmatter uses plain and double-quoted single-line values, but
+// multiline forms are supported so a valid pack is never refused.
+function frontmatterScalar(lines, index, inline) {
+  const value = inline.replace(/[ \t]+$/u, '');
+  if (/^[|>][+-]?[0-9]?[ \t]*$/u.test(value)) {
+    const collected = [];
+    for (let j = index + 1; j < lines.length; j += 1) {
+      if (lines[j].trim() === '') { collected.push(''); continue; }
+      if (!/^[ \t]/u.test(lines[j])) break;
+      collected.push(lines[j].replace(/^[ \t]+/u, ''));
+    }
+    return (value.startsWith('>') ? collected.join(' ') : collected.join('\n')).trim();
+  }
+  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) {
+    return value.slice(1, -1);
+  }
+  return value.trim();
+}
+
+function validateSkillFrontmatter(text, id, file) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
+  if (!match) fail(`SKILL.md frontmatter is missing for ${id}: ${file}`);
+  if (!SKILL_ID_PATTERN.test(id) || id.length > 64) {
+    fail(`SKILL.md directory name must be a lowercase hyphenated ID of 1-64 characters (${id}): ${file}`);
+  }
+  const lines = match[1].split(/\r?\n/u);
+  let name = null;
+  let description = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const nameMatch = /^name:[ \t]*(.*)$/u.exec(lines[index]);
+    if (nameMatch) { name = frontmatterScalar(lines, index, nameMatch[1]); continue; }
+    const descriptionMatch = /^description:[ \t]*(.*)$/u.exec(lines[index]);
+    if (descriptionMatch) description = frontmatterScalar(lines, index, descriptionMatch[1]);
+  }
+  if (name !== id) fail(`SKILL.md name must match its directory (${id}): ${file}`);
+  if (description === null || description === '') fail(`SKILL.md needs a nonempty description (${id}): ${file}`);
+  if (description.length > 1024) fail(`SKILL.md description exceeds 1024 characters (${id}): ${file}`);
+}
+
 async function validatePack(packRoot) {
   const packInfo = await lstat(packRoot);
   if (packInfo.isSymbolicLink() || !packInfo.isDirectory()) fail(`Pack must be a regular directory: ${packRoot}`);
@@ -254,6 +364,7 @@ async function validatePack(packRoot) {
     if (info.isSymbolicLink() || !info.isDirectory()) fail(`Skill must be a regular directory: ${dir}`);
     const skillMd = await lstat(path.join(dir, 'SKILL.md')).catch(() => null);
     if (!skillMd || skillMd.isSymbolicLink() || !skillMd.isFile()) fail(`Missing regular SKILL.md for ${id}.`);
+    validateSkillFrontmatter((await readRegularFile(path.join(dir, 'SKILL.md'))).toString('utf8'), id, path.join(dir, 'SKILL.md'));
     await treeDigest(dir); // validates the complete tree before any writes
     skills.push({ id, dir });
   }
@@ -269,12 +380,12 @@ async function validatePack(packRoot) {
   return { sourceGuide, skills };
 }
 
-function managedGuide(original, section) {
+function managedGuide(original, section, label = 'Root AGENTS.md') {
   const starts = [...original.matchAll(/<!-- hyperframes-workflow:start -->/gu)];
   const ends = [...original.matchAll(/<!-- hyperframes-workflow:end -->/gu)];
   if (starts.length !== ends.length || starts.length > 1
       || (starts.length === 1 && starts[0].index > ends[0].index)) {
-    fail(`Root AGENTS.md has malformed or duplicated ${BEGIN}/${END} markers.`);
+    fail(`${label} has malformed or duplicated ${BEGIN}/${END} markers.`);
   }
   // Neither rewrite the existing file's line endings nor mix ours into them.
   const eol = /\r\n/u.test(original) ? '\r\n' : '\n';
@@ -299,7 +410,7 @@ async function assertCachedPackDirectory(cachePack) {
     if (info.isSymbolicLink() || !info.isDirectory()) fail('Cached pack is not a regular directory.');
   } catch (error) {
     if (error.code === 'ENOENT') {
-      fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer option 3 to populate it.`);
+      fail(`Local bootstrap cache is missing at ${cachePack}. Rerun the installer with --mode legacy-bootstrap to populate it.`);
     }
     throw error;
   }
@@ -322,11 +433,11 @@ async function selectSource(source, repo) {
   return (await bundledPackRoot()) ? 'bundled' : 'online';
 }
 
-async function prepareSource({ source, repo }) {
+async function prepareSource({ source, repo, hardDeadline = false }) {
   if (source === 'bundled') {
     const root = await bundledPackRoot();
     if (!root) fail('Bundled pack/ was not found beside this installer; use --source online.');
-    return { packRoot: root, cleanup: async () => {} };
+    return { packRoot: root, cleanup: async () => {}, revision: null, upstream: null };
   }
   if (source === 'cache') {
     const root = await bootstrapRoot();
@@ -346,7 +457,7 @@ async function prepareSource({ source, repo }) {
     } catch (error) {
       if (error.code === 'ENOENT') {
         if (await activePlanExists(opencode)) fail(pendingRecovery());
-        fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer option 3 to populate it.`);
+        fail(`Local bootstrap cache is missing at ${cachePack}. Rerun installer --mode legacy-bootstrap to populate it.`);
       }
       throw error;
     }
@@ -383,9 +494,9 @@ async function prepareSource({ source, repo }) {
         const packInfo = await lstat(snapshotPack);
         if (packInfo.isSymbolicLink() || !packInfo.isDirectory()) fail('Cached pack is not a regular directory.');
         console.log(`Cache snapshot retained for this run at ${snapshotTemp}`);
-        return { packRoot: snapshotPack, cleanup: async () => {} };
+        return { packRoot: snapshotPack, cleanup: async () => {}, revision: null, upstream: null };
       } catch (error) {
-        fail(`Local bootstrap cache failed verification at ${root}. Rerun installer option 3 to refresh it.\nDetails: ${error.message}`);
+        fail(`Local bootstrap cache failed verification at ${root}. Rerun installer --mode legacy-bootstrap to refresh it.\nDetails: ${error.message}`);
       }
     } catch (error) {
       if (snapshotTemp) fail(`${error.message}\nCache snapshot retained for safety at: ${snapshotTemp}`);
@@ -414,21 +525,58 @@ async function prepareSource({ source, repo }) {
     const info = await lstat(localRoot).catch(() => null);
     if (!info || info.isSymbolicLink() || !info.isDirectory()) fail(`Local --repo must be an existing regular directory: ${localRoot}`);
   }
+  // Validated before any temporary clone root exists or Git starts, and only
+  // on this online/clone path: bundled and cache installs never read it.
+  const gitTimeoutMs = getGitTimeoutMs();
+  const cloneSource = online ? sourceArg : path.resolve(sourceArg);
   const fs = await import('node:fs/promises');
   const tempRoot = await realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'hyperframes-install-')));
   const cloneDest = path.join(tempRoot, 'repo');
   try {
-    await runGit(['clone', '--quiet', '--depth', '1', '--', online ? sourceArg : path.resolve(sourceArg), cloneDest]);
+    await runGit(['clone', '--quiet', '--depth', '1', '--', cloneSource, cloneDest], { timeoutMs: gitTimeoutMs, hardDeadline });
     await assertNoSymlinkComponents(cloneDest, { allowMissing: false });
+    const head = (await runGit(['-C', cloneDest, 'rev-parse', 'HEAD'], {
+      timeoutMs: gitTimeoutMs, label: 'Git revision lookup', capture: true, hardDeadline,
+    })).trim();
+    if (!GIT_REVISION_PATTERN.test(head)) {
+      fail(`Could not determine the Git revision of the cloned source at ${cloneDest}.`);
+    }
     console.log(`Source clone retained for this run at ${tempRoot}`);
-    return { packRoot: path.join(cloneDest, 'pack'), cleanup: async () => {} };
+    return {
+      packRoot: path.join(cloneDest, 'pack'), cleanup: async () => {}, revision: head, upstream: cloneSource,
+    };
   } catch (error) {
     fail(`${error.message}\nTemporary clone retained for safety at: ${tempRoot}`);
   }
 }
 
-function runGit(args, { timeoutMs } = {}) {
-  const limit = timeoutMs ?? (Number(process.env.HYPERFRAMES_GIT_TIMEOUT_MS) || 180000);
+// Pure parser for the optional Git deadline override. Unset means the default.
+// Only a nonempty ASCII decimal digit string denoting an integer in
+// [1, MAX_GIT_TIMEOUT_MS] is accepted; anything else is refused with the
+// variable name and valid range.
+function parseGitTimeout(raw, defaultMs) {
+  if (raw === undefined) return defaultMs;
+  const value = /^[0-9]+$/u.test(raw) ? Number(raw) : Number.NaN;
+  if (!Number.isInteger(value) || value < 1 || value > MAX_GIT_TIMEOUT_MS) {
+    fail(`HYPERFRAMES_GIT_TIMEOUT_MS must be an integer from 1 to ${MAX_GIT_TIMEOUT_MS} (milliseconds); got ${JSON.stringify(raw)}.`);
+  }
+  return value;
+}
+
+function getGitTimeoutMs(env = process.env) {
+  return parseGitTimeout(env.HYPERFRAMES_GIT_TIMEOUT_MS, DEFAULT_GIT_TIMEOUT_MS);
+}
+
+function getUpdateCheckTimeoutMs(env = process.env) {
+  // Hard cap: the read-only check must never wait longer than the short
+  // deadline, even when the clone timeout variable is set much larger.
+  return Math.min(parseGitTimeout(env.HYPERFRAMES_GIT_TIMEOUT_MS, DEFAULT_UPDATE_CHECK_TIMEOUT_MS), DEFAULT_UPDATE_CHECK_TIMEOUT_MS);
+}
+
+function runGit(args, {
+  timeoutMs = DEFAULT_GIT_TIMEOUT_MS, label = 'Git clone', capture = false, hardDeadline = false,
+} = {}) {
+  const limit = timeoutMs;
   return new Promise((resolve, reject) => {
     const child = spawn('git', args, {
       shell: false,
@@ -443,27 +591,47 @@ function runGit(args, { timeoutMs } = {}) {
       },
     });
     let output = '';
+    let stdout = '';
     let timedOut = false;
+    let settled = false;
     const append = (chunk) => {
       output = (output + chunk.toString()).slice(-MAX_OUTPUT);
     };
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(value);
+    };
+    const timeoutError = () => new Error(
+      `${label} timed out after ${limit} ms and was stopped. Check network access and repository access (the repository may be private), or use a cache install. ${output.trim()}`,
+    );
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
+      // Helpers can keep the Git pipes open even after the parent dies.
+      // Other callers report the result when their streams close.
+      if (hardDeadline) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+        settle(reject, timeoutError());
+      }
     }, limit);
-    child.stdout.on('data', append);
+    child.stdout.on('data', (chunk) => {
+      stdout = (stdout + chunk.toString()).slice(-MAX_OUTPUT);
+      append(chunk);
+    });
     child.stderr.on('data', append);
     child.on('error', (error) => {
-      clearTimeout(timer);
-      reject(new Error(`Could not start Git. Install Git and retry. ${error.message}`));
+      settle(reject, new Error(`Could not start Git. Install Git and retry. ${error.message}`));
     });
     child.on('close', (code, signal) => {
-      clearTimeout(timer);
-      if (code === 0) resolve();
-      else if (timedOut) {
-        reject(new Error(`Git clone timed out after ${Math.round(limit / 1000)}s and was stopped. Check network access and repository access (the repository may be private), or use a cache install. ${output.trim()}`));
-      } else {
-        reject(new Error(`Git clone failed (exit ${code}${signal ? `, signal ${signal}` : ''}). Check Git installation, repository URL/path, and access to the repository (it may be private). ${output.trim()}`));
+      if (settled) return;
+      if (code === 0) settle(resolve, capture ? stdout : undefined);
+      else if (timedOut) settle(reject, timeoutError());
+      else {
+        settle(reject, new Error(`${label} failed (exit ${code}${signal ? `, signal ${signal}` : ''}). Check Git installation, repository URL/path, and access to the repository (it may be private). ${output.trim()}`));
       }
     });
   });
@@ -497,7 +665,7 @@ async function canonicalizeExistingPrefix(target) {
 }
 
 async function bootstrapRoot(home = os.homedir()) {
-  const canonicalHome = await canonicalizeExistingPrefix(home);
+  const canonicalHome = await canonicalizeExistingPrefix(requireHomeDirectory(home));
   return path.join(canonicalHome, 'Desktop', 'Hyperframes Video', 'Global-dir-test',
     '.opencode', 'skills', 'install-hyperframes-skills');
 }
@@ -697,8 +865,24 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 const PLAN_PREFIX = {
   project: { scratch: '.hyperframes-stage-', backup: '.hyperframes-backup-' },
   bootstrap: { scratch: '.hyperframes-bootstrap-stage-', backup: '.hyperframes-bootstrap-backup-' },
+  global: { scratch: '.hyperframes-global-stage-', backup: '.hyperframes-global-backup-' },
 };
 const BOOTSTRAP_ENTRY_ID = 'install-hyperframes-skills';
+
+// The internal guide entry id is the fixed sentinel 'AGENTS.md' for every kind;
+// the real on-disk basename for a global plan is the narrowly validated
+// guideName. The supported basenames come from the registry module, but a
+// conservative baseline mirrors the shipped registry (harnesses.mjs) so
+// recovering a pending global journal is never blocked before that module is
+// imported, and the two sets cannot silently drift.
+const GLOBAL_GUIDE_FALLBACK_NAMES = new Set(['AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'AGENTS.MD', 'CLAUDE.MD']);
+let globalGuideNames = null;
+function setGlobalGuideNames(names) {
+  globalGuideNames = new Set([...(names ?? []), ...GLOBAL_GUIDE_FALLBACK_NAMES]);
+}
+function supportedGlobalGuideNames() {
+  return globalGuideNames ?? GLOBAL_GUIDE_FALLBACK_NAMES;
+}
 
 function sha256Hex(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
@@ -714,7 +898,7 @@ function validatePlan(raw, journalPath) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) reject('not an object');
   if (raw.version !== PLAN_VERSION) reject(`unsupported version ${JSON.stringify(raw.version)}`);
   const kind = raw.kind;
-  if (kind !== 'project' && kind !== 'bootstrap') reject(`unknown kind ${JSON.stringify(raw.kind)}`);
+  if (kind !== 'project' && kind !== 'bootstrap' && kind !== 'global') reject(`unknown kind ${JSON.stringify(raw.kind)}`);
   const prefixes = PLAN_PREFIX[kind];
   const checkBasename = (value, prefix, label) => {
     if (typeof value !== 'string' || value !== path.basename(value)) reject(`${label} must be a basename`);
@@ -732,7 +916,9 @@ function validatePlan(raw, journalPath) {
     const { id, old, next, dev, ino } = entry;
     if (typeof id !== 'string') reject(`entry ${index} has no id`);
     if (kind === 'bootstrap') {
-      if (id !== BOOTSTRAP_ENTRY_ID) reject(`entry ${index} must be ${BOOTSTRAP_ENTRY_ID}`);
+      if (id !== BOOTSTRAP_ENTRY_ID && id !== NEW_LAUNCHER_ID) {
+        reject(`entry ${index} must be ${BOOTSTRAP_ENTRY_ID} or ${NEW_LAUNCHER_ID}`);
+      }
     } else if (id !== 'AGENTS.md' && !ALLOWED_IDS.has(id)) {
       reject(`entry ${index} has unsupported id ${JSON.stringify(id)}`);
     }
@@ -756,7 +942,23 @@ function validatePlan(raw, journalPath) {
     }
     return { id, old, next, dev, ino };
   });
-  return { version: PLAN_VERSION, kind, scratch: raw.scratch, backup: raw.backup, entries };
+  const hasGuideEntry = entries.some((entry) => entry.id === 'AGENTS.md');
+  if (kind === 'global') {
+    if (hasGuideEntry) {
+      const names = supportedGlobalGuideNames();
+      if (typeof raw.guideName !== 'string' || raw.guideName !== path.basename(raw.guideName)
+          || !names.has(raw.guideName)) {
+        reject(`guideName must be one of the supported global guide basenames (${[...names].join(', ')})`);
+      }
+    } else if (raw.guideName !== undefined) {
+      reject('a global plan without a guide entry must not carry a guideName');
+    }
+  } else if (raw.guideName !== undefined) {
+    reject(`a ${kind} plan must not carry a guideName`);
+  }
+  const plan = { version: PLAN_VERSION, kind, scratch: raw.scratch, backup: raw.backup, entries };
+  if (kind === 'global' && hasGuideEntry) plan.guideName = raw.guideName;
+  return plan;
 }
 
 // Directory fingerprints require a valid owned receipt with a matching full
@@ -770,13 +972,20 @@ async function planFingerprint(target, directory) {
   return bytes ? sha256Hex(bytes) : null;
 }
 
-// Live and backup locations derive from the current .opencode and the
-// validated kind; the journal itself never carries a path.
-function planTargets(plan, opencode, id) {
-  const live = id === 'AGENTS.md'
-    ? path.join(path.dirname(opencode), 'AGENTS.md')
-    : path.join(opencode, 'skills', id);
-  return { live, backup: path.join(opencode, plan.backup, id), directory: id !== 'AGENTS.md' };
+// Live and backup locations derive from the current anchor and the validated
+// kind; the journal itself never carries an absolute path. Project installs
+// keep the root AGENTS.md beside .opencode; a global install keeps the guide
+// beside the harness anchor under its narrowly validated guide basename.
+function planTargets(plan, anchor, id) {
+  let live;
+  if (id === 'AGENTS.md') {
+    live = plan.kind === 'global'
+      ? path.join(anchor, plan.guideName)
+      : path.join(path.dirname(anchor), 'AGENTS.md');
+  } else {
+    live = path.join(anchor, 'skills', id);
+  }
+  return { live, backup: path.join(anchor, plan.backup, id), directory: id !== 'AGENTS.md' };
 }
 
 async function activePlanExists(opencode) {
@@ -827,6 +1036,18 @@ async function savePlan(opencode, scratch, plan) {
 // reads staged content; the required backup directory is verified. Per-entry
 // mutations recheck their live and backup state again, so an interruption
 // between moves stays restartable.
+// Maps a pending journal to the exact install command that rolls it back, so a
+// cross-kind refusal is actionable. Bootstrap plans record the launcher id, so
+// the legacy launcher and the new installer skill are told apart where possible.
+function rerunCommandHint(plan) {
+  if (plan.kind === 'project') return 'the project install: node install.mjs --mode local [--project <dir>]';
+  if (plan.kind === 'global') return 'the global install: node install.mjs --mode global';
+  const ids = new Set(plan.entries.map((entry) => entry.id));
+  if (ids.has(BOOTSTRAP_ENTRY_ID)) return 'the legacy installer bootstrap: node install.mjs --mode legacy-bootstrap';
+  if (ids.has(NEW_LAUNCHER_ID)) return 'the SuperReels installer skill bootstrap: node install.mjs --mode bootstrap';
+  return 'the bootstrap install: node install.mjs --mode bootstrap or --mode legacy-bootstrap';
+}
+
 async function recoverPending(opencode, expectedKind) {
   const journalPath = path.join(opencode, JOURNAL_NAME);
   const bytes = await readRegularFile(journalPath, true);
@@ -841,9 +1062,11 @@ async function recoverPending(opencode, expectedKind) {
   const plan = validatePlan(raw, journalPath);
   // The interrupted transaction must be rolled back by the same kind of
   // install that started it, never applied across kinds in a shared .opencode.
+  // Name the exact command that will roll it back, in addition to the retained
+  // journal path, so the operator does not have to infer it.
   if (plan.kind !== expectedKind) {
     fail(`Interrupted-install journal at ${journalPath} was started by a ${plan.kind} install, not ${expectedKind}. `
-      + 'Rerun the same kind of install that was interrupted to roll it back; the journal is kept.');
+      + `Rerun ${rerunCommandHint(plan)} to roll it back; the journal is kept.`);
   }
   const scratch = path.join(opencode, plan.scratch);
   const backup = path.join(opencode, plan.backup);
@@ -1243,7 +1466,64 @@ async function rollbackAfterFailure(opencode, backup, error, expectedKind) {
   }
 }
 
-async function installProject({ projectPath, source, repo }) {
+// Promotion primitives shared by the project and global installs so the
+// capture-and-publish mechanics are identical. Each validates the staged bytes
+// and identity and the live destination immediately before touching the live
+// name, and never overwrites an unexpected state; any throw is rolled back by
+// the caller's transaction.
+async function promoteStagedGuide({ entry, live, captured, stage, originalBytes, label = 'Root AGENTS.md' }) {
+  // Validate the staged guide's exact bytes and its recorded identity before
+  // touching the live name.
+  const stagedGuide = await readRegularFile(stage);
+  if (sha256Hex(stagedGuide) !== entry.next) {
+    throw new Error(`Staged guide changed before publication: ${stage}`);
+  }
+  const stageInfo = await lstat(stage, { bigint: true });
+  if (String(stageInfo.dev) !== entry.dev || String(stageInfo.ino) !== entry.ino) {
+    throw new Error(`Staged guide identity changed before publication: ${stage}`);
+  }
+  // Initial live recheck against the exact original bytes.
+  const beforeReplace = await readRegularFile(live, true);
+  const stable = originalBytes === null
+    ? beforeReplace === null
+    : beforeReplace !== null && beforeReplace.equals(originalBytes);
+  if (!stable) throw new Error(`${label} changed before replacement: ${live}`);
+  if (entry.old !== null) {
+    // Capture the actual current live guide with one atomic move (no copy, no
+    // replace), then require it to be the preserved object before publishing.
+    await renameToAbsent(live, captured, 'Captured guide');
+    const capturedInfo = await lstat(captured);
+    if (!capturedInfo.isFile() || capturedInfo.isSymbolicLink()) {
+      throw new Error(`Captured guide is not a regular file: ${captured}`);
+    }
+    if (sha256Hex(await readFile(captured)) !== entry.old) {
+      throw new Error(`Captured guide at ${captured} does not match the preserved bytes; the concurrent change is preserved there`);
+    }
+  }
+  // Atomic no-replace publication: hard link fails if any live name exists,
+  // and there is no copying fallback that could overwrite.
+  try {
+    await link(stage, live);
+  } catch (error) {
+    if (error.code === 'EEXIST') {
+      throw new Error(`${label} appeared before publication; nothing was replaced at ${live}`);
+    }
+    throw new Error(`Could not publish the staged guide by hard link at ${live}: ${error.message}`);
+  }
+}
+
+async function promoteStagedSkill({ entry, live, staged, backupDir }) {
+  // Observed live must match the recorded old fingerprint (or be missing), and
+  // the staged copy must match next, before promotion.
+  const liveFp = await planFingerprint(live, true);
+  if (liveFp !== entry.old) throw new Error(`Install target changed during preflight: ${live}`);
+  const stagedFp = await planFingerprint(staged, true);
+  if (stagedFp !== entry.next) throw new Error(`Staged content changed for ${entry.id}: ${staged}`);
+  if (entry.old !== null) await renameToAbsent(live, path.join(backupDir, entry.id), `Saved copy of ${entry.id}`);
+  await rename(staged, live);
+}
+
+async function installProject({ projectPath, source, repo, packRoot }) {
   const project = await realpath(path.resolve(projectPath || process.cwd()));
   if (project === path.parse(project).root) fail('Refusing to treat the filesystem root as the project directory.');
   await assertNoSymlinkComponents(project, { allowMissing: false });
@@ -1255,8 +1535,10 @@ async function installProject({ projectPath, source, repo }) {
   // fetch, or the no-op decision; without a plan this creates nothing.
   await recoverAbandonedTransaction(opencode, 'project');
   await checkClaudeConflict(project, agentsPath);
-  const resolvedSource = await selectSource(source, repo);
-  const prepared = await prepareSource({ source: resolvedSource, repo });
+  // A prepared pack root (the verified cache snapshot) bypasses source
+  // selection entirely; everything below runs the existing project protections.
+  const resolvedSource = packRoot ? null : await selectSource(source, repo);
+  const prepared = packRoot ? { packRoot, cleanup: async () => {} } : await prepareSource({ source: resolvedSource, repo });
   let lockRelease;
   try {
     let bundle;
@@ -1264,7 +1546,7 @@ async function installProject({ projectPath, source, repo }) {
       bundle = await validatePack(prepared.packRoot);
     } catch (error) {
       if (resolvedSource === 'cache') {
-        throw new Error(`${error.message} The saved cache may predate this bundle; rerun installer option 3 (--mode bootstrap) to refresh it.`);
+        throw new Error(`${error.message} The saved cache may predate this bundle; rerun installer --mode legacy-bootstrap to refresh it.`);
       }
       throw error;
     }
@@ -1379,60 +1661,14 @@ async function installProject({ projectPath, source, repo }) {
     try {
       for (const entry of entries) {
         if (entry.id === 'AGENTS.md') {
-          // Validate the staged guide's exact bytes and its recorded identity
-          // before touching the live name.
-          const stagedGuide = await readRegularFile(agentsStage);
-          if (sha256Hex(stagedGuide) !== entry.next) {
-            throw new Error(`Staged guide changed before publication: ${agentsStage}`);
-          }
-          const stageInfo = await lstat(agentsStage, { bigint: true });
-          if (String(stageInfo.dev) !== entry.dev || String(stageInfo.ino) !== entry.ino) {
-            throw new Error(`Staged guide identity changed before publication: ${agentsStage}`);
-          }
-          // Initial live recheck against the exact original bytes.
-          const beforeReplace = await readRegularFile(agentsPath, true);
-          const stable = agentsBytes === null
-            ? beforeReplace === null
-            : beforeReplace !== null && beforeReplace.equals(agentsBytes);
-          if (!stable) throw new Error(`Root AGENTS.md changed before replacement: ${agentsPath}`);
-          if (entry.old !== null) {
-            // Capture the actual current live guide with one atomic move (no
-            // copy, no replace), then require it to be the preserved object
-            // before anything is published.
-            const captured = path.join(backup, 'AGENTS.md');
-            await renameToAbsent(agentsPath, captured, 'Captured guide');
-            const capturedInfo = await lstat(captured);
-            if (!capturedInfo.isFile() || capturedInfo.isSymbolicLink()) {
-              throw new Error(`Captured guide is not a regular file: ${captured}`);
-            }
-            if (sha256Hex(await readFile(captured)) !== entry.old) {
-              throw new Error(
-                `Captured guide at ${captured} does not match the preserved bytes; the concurrent change is preserved there`,
-              );
-            }
-          }
-          // Atomic no-replace publication: hard link fails if any live name
-          // exists, and there is no copying fallback that could overwrite.
-          try {
-            await link(agentsStage, agentsPath);
-          } catch (error) {
-            if (error.code === 'EEXIST') {
-              throw new Error(`Root AGENTS.md appeared before publication; nothing was replaced at ${agentsPath}`);
-            }
-            throw new Error(`Could not publish the staged guide by hard link at ${agentsPath}: ${error.message}`);
-          }
+          await promoteStagedGuide({
+            entry, live: agentsPath, captured: path.join(backup, 'AGENTS.md'), stage: agentsStage, originalBytes: agentsBytes,
+          });
           continue;
         }
         const dest = path.join(skillsDest, entry.id);
         const staged = path.join(stageSkills, entry.id);
-        // Observed live must match the recorded old fingerprint (or be
-        // missing), and the staged copy must match next, before promotion.
-        const liveFp = await planFingerprint(dest, true);
-        if (liveFp !== entry.old) throw new Error(`Install target changed during preflight: ${dest}`);
-        const stagedFp = await planFingerprint(staged, true);
-        if (stagedFp !== entry.next) throw new Error(`Staged content changed for ${entry.id}: ${staged}`);
-        if (entry.old !== null) await renameToAbsent(dest, path.join(backup, entry.id), `Saved copy of ${entry.id}`);
-        await rename(staged, dest);
+        await promoteStagedSkill({ entry, live: dest, staged, backupDir: backup });
       }
       await renameToAbsent(
         path.join(opencode, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
@@ -1450,8 +1686,23 @@ async function installProject({ projectPath, source, repo }) {
   }
 }
 
+// A template that still uses the legacy {{INSTALLER_PATH}} token embeds the
+// raw path in a shell command line, so it only represents a conservative
+// character set. POSIX checks the path as-is; Windows checks with backslashes
+// read as slashes, and the substitution keeps the original literal path. A
+// rejected path must fail here instead of becoming a broken command line.
+const LEGACY_SAFE_PATH = /^[A-Za-z0-9 _./:-]+$/u;
+
+function legacyInstallerPath(launcherPath) {
+  const checked = process.platform === 'win32' ? launcherPath.replaceAll('\\', '/') : launcherPath;
+  if (!LEGACY_SAFE_PATH.test(checked)) {
+    fail(`Legacy bootstrap template cannot safely represent this launcher path: ${JSON.stringify(launcherPath)}. It embeds the path raw in a shell command, which these characters would break. Use the bundled installer or a newer source whose bootstrap template passes the path as JSON or base64 data.`);
+  }
+  return launcherPath;
+}
+
 async function installBootstrap({ repo }) {
-  const dest = await bootstrapRoot(os.homedir());
+  const dest = await bootstrapRoot(await homeDirectory());
   const opencode = path.dirname(path.dirname(dest));
   // Roll back any interrupted transaction before the source fetch and before
   // checking destination ownership; without a plan this creates nothing.
@@ -1474,7 +1725,19 @@ async function installBootstrap({ repo }) {
     await assertNoPortableNameCollision(skillsRoot, path.basename(dest));
     const oldFingerprint = await assertOwnedAndUnmodified(dest);
     const existedBefore = oldFingerprint !== null;
-    const skillText = template.toString('utf8').replaceAll('{{INSTALLER_PATH}}', path.join(dest, 'install.mjs'));
+    const launcherPath = path.join(dest, 'install.mjs');
+    // One replacer pass: substituted data is never rescanned and never
+    // interpreted as a replacement pattern. The base64 token is the stock
+    // shell route's data (it contains no shell-significant characters); the
+    // JSON token is for tools that pass an executable and argv separately;
+    // the legacy token stays a literal path only for safe destinations.
+    const tokens = new Map([
+      ['{{INSTALLER_PATH_BASE64}}', () => Buffer.from(launcherPath, 'utf8').toString('base64')],
+      ['{{INSTALLER_PATH_JSON}}', () => JSON.stringify(launcherPath)],
+      ['{{INSTALLER_PATH}}', () => legacyInstallerPath(launcherPath)],
+    ]);
+    const skillText = template.toString('utf8')
+      .replace(/\{\{INSTALLER_PATH(?:_BASE64|_JSON)?\}\}/gu, (token) => tokens.get(token)());
     const launcherBytes = await readFile(SELF);
     const packEntries = await collectTree(prepared.packRoot);
     const desired = await digestEntries([
@@ -1545,18 +1808,1051 @@ async function installBootstrap({ repo }) {
   }
 }
 
+// --- Option 2: installer skill and shared offline cache ----------------------
+// The install-superreels launcher lives under the selected harness's
+// user-global skills directory. Its pack cache is always the fixed
+// `~/.agents/SuperReels` path, independent of the harness. The cache is
+// generation-staged with an atomic pointer so a failed refresh keeps the
+// previous verified copy usable.
+
+// os.homedir() returns '' when HOME is set to an empty string, and a relative
+// value when HOME is relative; path.resolve would then fold the "home" to the
+// current working directory and silently install into whatever directory the
+// installer was launched from (for example a checkout's source/). Refuse
+// instead of guessing; nothing has been written when this runs.
+function requireHomeDirectory(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    fail('Cannot determine an absolute home directory: os.homedir() is empty. Set HOME to your home path and rerun; nothing was written.');
+  }
+  if (!path.isAbsolute(raw)) {
+    fail(`Refusing a non-absolute home directory (${JSON.stringify(raw)}): set HOME to an absolute path and rerun; nothing was written.`);
+  }
+  return raw;
+}
+
+async function homeDirectory() {
+  return canonicalizeExistingPrefix(requireHomeDirectory(os.homedir()));
+}
+
+async function sameDirectory(left, right) {
+  if (left === right) return true;
+  try {
+    const [a, b] = await Promise.all([stat(left, { bigint: true }), stat(right, { bigint: true })]);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+function resolveHarness(id) {
+  const harness = HARNESS_DEFINITIONS.find((entry) => entry.id === id);
+  if (!harness) fail(`Invalid --harness: ${id}. Choose ${HARNESS_IDS.join(', ')}.`);
+  return harness;
+}
+
+async function harnessDestination(harness, home) {
+  if (harness.canonicalAgents) return path.join(home, '.agents', 'skills', NEW_LAUNCHER_ID);
+  if (harness.id === 'claude-code') {
+    const override = process.env.CLAUDE_CONFIG_DIR;
+    if (override !== undefined && override.trim() !== '') {
+      if (!path.isAbsolute(override)) fail('CLAUDE_CONFIG_DIR must be an absolute path when set.');
+      return path.join(override, 'skills', NEW_LAUNCHER_ID);
+    }
+    return path.join(home, '.claude', 'skills', NEW_LAUNCHER_ID);
+  }
+  fail(`Unsupported harness: ${harness.id}`);
+}
+
+async function pickHarness(home) {
+  if (!process.stdin.isTTY) {
+    fail(`--mode bootstrap needs --harness ${HARNESS_IDS.join('|')} when stdin is not a TTY. `
+      + 'Use --mode legacy-bootstrap to repair the older installer skill. No files were written.');
+  }
+  const lines = ['Choose the harness that should host the install-superreels skill:'];
+  for (const [index, harness] of HARNESS_DEFINITIONS.entries()) {
+    lines.push(`  ${index + 1}) ${harness.displayName} — ${await harnessDestination(harness, home)}`);
+  }
+  lines.push(`Choose 1, 2, or ${HARNESS_DEFINITIONS.length}: `);
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await new Promise((resolve) => {
+      rl.question(lines.join('\n'), resolve);
+      rl.on('close', () => resolve(''));
+    });
+    const index = Number(answer.trim());
+    if (!Number.isInteger(index) || index < 1 || index > HARNESS_DEFINITIONS.length) {
+      fail('Invalid selection (or input closed); no files were written.');
+    }
+    return HARNESS_DEFINITIONS[index - 1];
+  } finally {
+    rl.close();
+  }
+}
+
+async function cacheRootPath(home) {
+  return path.join(home, '.agents', 'SuperReels');
+}
+
+function cacheMarkerPath(root) { return path.join(root, CACHE_MARKER_NAME); }
+function cacheCurrentPath(root) { return path.join(root, CACHE_CURRENT_NAME); }
+function cacheGenerationsPath(root) { return path.join(root, 'generations'); }
+
+// Reads a shipped package version beside a pack (no execution). A missing or
+// malformed manifest is not fatal and yields null.
+async function readBundledRelease(packRoot) {
+  try {
+    const bytes = await readRegularFile(path.join(path.dirname(packRoot), 'package.json'), true);
+    if (!bytes) return null;
+    const parsed = JSON.parse(bytes.toString('utf8'));
+    return typeof parsed.version === 'string' && parsed.version.trim() !== '' ? parsed.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function describeCacheMeta(meta) {
+  const release = meta.release ? `, release ${meta.release}` : '';
+  return meta.revision ? `git revision ${meta.revision}${release}` : `content ${meta.contentId}${release}`;
+}
+
+async function ensureCacheRoot(root) {
+  const existing = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) fail(`SuperReels cache path is not a regular directory: ${root}`);
+    await assertNoSymlinkComponents(root, { allowMissing: false });
+    const marker = await readRegularFile(cacheMarkerPath(root), true);
+    if (!marker) fail(`Refusing to use the unmanaged cache directory at ${root} (missing ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+    let parsed;
+    try { parsed = JSON.parse(marker.toString('utf8')); } catch {
+      fail(`SuperReels cache at ${root} is damaged (invalid ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+    }
+    if (parsed.version !== CACHE_MARKER.version || parsed.kind !== CACHE_MARKER.kind) {
+      fail(`SuperReels cache at ${root} is damaged (unexpected ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+    }
+    return;
+  }
+  const parent = path.dirname(root);
+  await ensureDir(parent);
+  await assertNoPortableNameCollision(parent, path.basename(root));
+  const stage = path.join(parent, `.SuperReels-stage-${randomUUID()}`);
+  await ensureDir(stage);
+  await writeFile(cacheMarkerPath(stage), `${JSON.stringify(CACHE_MARKER)}\n`, { flag: 'wx', mode: 0o600 });
+  try {
+    await rename(stage, root);
+  } catch {
+    const now = await lstat(root).catch(() => null);
+    if (!now) fail(`Could not create the SuperReels cache at ${root}.`);
+    await ensureCacheRoot(root);
+  }
+}
+
+function validateCachePointer(raw, root) {
+  const bad = (why) => fail(`SuperReels cache at ${root} is damaged (${why}); move it aside and rerun.`);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) bad('invalid pointer');
+  if (raw.version !== 1 || raw.kind !== 'superreels-cache') bad('unsupported pointer version');
+  if (typeof raw.generation !== 'string' || !UUID_PATTERN.test(raw.generation)) bad('invalid generation id');
+  if (!(raw.revision === null || (typeof raw.revision === 'string' && GIT_REVISION_PATTERN.test(raw.revision)))) bad('invalid revision');
+  if (!['git-head', 'content-sha256'].includes(raw.revisionKind)) bad('invalid revision kind');
+  if (raw.revisionKind === 'git-head' && raw.revision === null) bad('missing git revision');
+  if (raw.revisionKind === 'content-sha256' && raw.revision !== null) bad('unexpected git revision');
+  if (typeof raw.contentId !== 'string' || !CONTENT_ID_PATTERN.test(raw.contentId)) bad('invalid content id');
+  if (typeof raw.upstream !== 'string' || raw.upstream.trim() === '') bad('invalid upstream');
+  if (!['git', 'bundled', 'legacy'].includes(raw.source)) bad('invalid source');
+  if (!(raw.release === null || (typeof raw.release === 'string' && raw.release.trim() !== ''))) bad('invalid release');
+  if (typeof raw.generationDigest !== 'string' || !SHA256_PATTERN.test(raw.generationDigest)) bad('invalid generation digest');
+  return raw;
+}
+
+// Verifies the marker, current pointer, generation receipt, metadata, the
+// guide, and every nested regular file. Returns null when the cache root does
+// not exist; every other inconsistency throws with an actionable message.
+async function inspectCache(root) {
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!info) return null;
+  if (info.isSymbolicLink() || !info.isDirectory()) fail(`SuperReels cache path is not a regular directory: ${root}`);
+  await assertNoSymlinkComponents(root, { allowMissing: false });
+  const markerBytes = await readRegularFile(cacheMarkerPath(root), true);
+  if (!markerBytes) fail(`Refusing to use the unmanaged cache directory at ${root} (missing ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  let marker;
+  try { marker = JSON.parse(markerBytes.toString('utf8')); } catch {
+    fail(`SuperReels cache at ${root} is damaged (invalid ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  }
+  if (marker.version !== CACHE_MARKER.version || marker.kind !== CACHE_MARKER.kind) {
+    fail(`SuperReels cache at ${root} is damaged (unexpected ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  }
+  const currentBytes = await readRegularFile(cacheCurrentPath(root), true);
+  if (!currentBytes) fail(`SuperReels cache at ${root} has no ${CACHE_CURRENT_NAME}; run --mode bootstrap to populate it.`);
+  let raw;
+  try { raw = JSON.parse(currentBytes.toString('utf8')); } catch {
+    fail(`SuperReels cache at ${root} is damaged (invalid ${CACHE_CURRENT_NAME}); move it aside and rerun.`);
+  }
+  const pointer = validateCachePointer(raw, root);
+  const generationDir = path.join(cacheGenerationsPath(root), pointer.generation);
+  const generationInfo = await lstat(generationDir).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!generationInfo) fail(`SuperReels cache is missing its current generation ${pointer.generation} at ${generationDir}; run --mode bootstrap.`);
+  await assertNoSymlinkComponents(generationDir, { allowMissing: false });
+  const generationDigest = await assertOwnedAndUnmodified(generationDir);
+  if (!generationDigest) fail(`SuperReels cache generation is missing at ${generationDir}; run --mode bootstrap.`);
+  if (generationDigest !== pointer.generationDigest) {
+    fail(`SuperReels cache at ${root} is damaged (generation digest mismatch); move it aside and rerun.`);
+  }
+  const metaBytes = await readRegularFile(path.join(generationDir, 'meta.json'), true);
+  if (!metaBytes) fail(`SuperReels cache generation at ${generationDir} is missing meta.json; run --mode bootstrap.`);
+  let meta;
+  try { meta = JSON.parse(metaBytes.toString('utf8')); } catch {
+    fail(`SuperReels cache generation at ${generationDir} has invalid meta.json; move it aside and rerun.`);
+  }
+  for (const field of ['generation', 'revision', 'revisionKind', 'contentId', 'upstream', 'source', 'release']) {
+    if ((meta[field] ?? null) !== (pointer[field] ?? null)) {
+      fail(`SuperReels cache at ${root} is damaged (${field} metadata mismatch); move it aside and rerun.`);
+    }
+  }
+  const packRoot = path.join(generationDir, 'pack');
+  await validatePack(packRoot);
+  return { root, generationDir, packRoot, meta: pointer };
+}
+
+async function createCacheGeneration({ root, packRoot, meta }) {
+  await ensureCacheRoot(root);
+  const generations = cacheGenerationsPath(root);
+  await ensureDir(generations);
+  const generation = randomUUID();
+  const stage = path.join(generations, `.stage-${generation}`);
+  await ensureDir(stage);
+  const stagedPack = path.join(stage, 'pack');
+  await copyTree(packRoot, stagedPack);
+  // Revalidate the staged copy against the pre-copy metadata: a partial or
+  // stale copy must never receive a self-consistent receipt for the wrong
+  // bytes. The selected generation's content id binds the staged regular-file
+  // list and contents to what the caller verified.
+  await validatePack(stagedPack);
+  const stagedContentId = `sha256:${await treeDigest(stagedPack)}`;
+  if (stagedContentId !== meta.contentId) {
+    fail(`Staged SuperReels cache pack changed during staging (expected ${meta.contentId}, got ${stagedContentId}); nothing was published.`);
+  }
+  const fullMeta = { generation, ...meta };
+  await writeFile(path.join(stage, 'meta.json'), `${JSON.stringify(fullMeta, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  const digest = await treeDigest(stage);
+  await writeReceipt(stage, digest);
+  const verified = await assertOwnedAndUnmodified(stage);
+  if (verified !== digest) fail(`Staged SuperReels cache generation failed verification at ${stage}.`);
+  const finalDir = path.join(generations, generation);
+  await renameToAbsent(stage, finalDir, 'Cache generation');
+  const pointer = { version: 1, kind: 'superreels-cache', generationDigest: digest, ...fullMeta };
+  const temp = path.join(root, `.current-${generation}.json`);
+  await writeFile(temp, `${JSON.stringify(pointer, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+  await rename(temp, cacheCurrentPath(root));
+  return { root, generationDir: finalDir, packRoot: path.join(finalDir, 'pack'), meta: pointer };
+}
+
+// Distinguishes an absent cache (null), an owned cache whose first generation
+// has not been published yet (a bootstrap interrupted after the marker but
+// before current.json), and a fully verified cache. Any unmanaged or damaged
+// state throws, so retries never overwrite user-owned content.
+async function cacheState(root) {
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!info) return null;
+  if (info.isSymbolicLink() || !info.isDirectory()) fail(`SuperReels cache path is not a regular directory: ${root}`);
+  await assertNoSymlinkComponents(root, { allowMissing: false });
+  const markerBytes = await readRegularFile(cacheMarkerPath(root), true);
+  if (!markerBytes) fail(`Refusing to use the unmanaged cache directory at ${root} (missing ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  let marker;
+  try { marker = JSON.parse(markerBytes.toString('utf8')); } catch {
+    fail(`SuperReels cache at ${root} is damaged (invalid ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  }
+  if (marker.version !== CACHE_MARKER.version || marker.kind !== CACHE_MARKER.kind) {
+    fail(`SuperReels cache at ${root} is damaged (unexpected ${CACHE_MARKER_NAME}); move it aside and rerun.`);
+  }
+  const currentBytes = await readRegularFile(cacheCurrentPath(root), true);
+  if (!currentBytes) return { state: 'incomplete', root };
+  return { state: 'ready', cache: await inspectCache(root) };
+}
+
+// Reads the existing legacy bootstrap tree only when it is owned, unmodified,
+// and carries a complete valid pack. Seeds from a private verified snapshot
+// taken under the legacy lock (refusing a pending legacy journal) so a
+// concurrent legacy bootstrap cannot change the bytes mid-copy. Never writes
+// to the legacy tree.
+async function tryLegacySnapshot(home) {
+  const root = await bootstrapRoot(home);
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
+  const opencode = path.dirname(path.dirname(root));
+  let release;
+  try {
+    await assertNoSymlinkComponents(root, { allowMissing: false });
+    await assertOwnedAndUnmodified(root);
+    if (await activePlanExists(opencode)) return null; // pending legacy journal
+    release = await writeExclusiveLock(opencode);
+    if (await activePlanExists(opencode)) return null; // started since preflight
+    await assertOwnedAndUnmodified(root);
+    const snapshotTemp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hyperframes-legacy-')));
+    const snapshot = path.join(snapshotTemp, 'bootstrap');
+    await copyTree(root, snapshot);
+    await assertOwnedAndUnmodified(snapshot);
+    const packRoot = path.join(snapshot, '.cache', 'pack');
+    await validatePack(packRoot);
+    console.log(`Legacy snapshot retained for this run at ${snapshotTemp}`);
+    return { root, packRoot };
+  } catch {
+    return null;
+  } finally {
+    if (release) await release();
+  }
+}
+
+async function prepareNewCacheSource({ repo, home }) {
+  if (repo !== undefined) {
+    validateCacheRepo(repo);
+    const repoArg = /^https:\/\//iu.test(repo) ? repo : path.resolve(repo);
+    const prepared = await prepareSource({ source: 'online', repo: repoArg, hardDeadline: true });
+    return { ...prepared, source: 'git', release: null, upstream: prepared.upstream ?? repoArg };
+  }
+  const bundled = await bundledPackRoot();
+  if (bundled) {
+    return { packRoot: bundled, cleanup: async () => {}, revision: null, upstream: null, source: 'bundled', release: await readBundledRelease(bundled) };
+  }
+  const legacy = await tryLegacySnapshot(home);
+  if (legacy) {
+    return { packRoot: legacy.packRoot, cleanup: async () => {}, revision: null, upstream: null, source: 'legacy', release: null };
+  }
+  const prepared = await prepareSource({ source: 'online', hardDeadline: true });
+  return { ...prepared, source: 'git', release: null, upstream: prepared.upstream ?? DEFAULT_REPO };
+}
+
+async function preflightLauncher(dest) {
+  const skillsRoot = path.dirname(dest);
+  const opencode = path.dirname(skillsRoot);
+  await recoverAbandonedTransaction(opencode, 'bootstrap');
+  await assertNoSymlinkComponents(opencode);
+  await assertNoPortableNameCollision(skillsRoot, path.basename(dest));
+  const oldFingerprint = await assertOwnedAndUnmodified(dest);
+  return { dest, skillsRoot, opencode, oldFingerprint, existedBefore: oldFingerprint !== null };
+}
+
+async function renderLauncherSkill(dest) {
+  const templatePath = path.join(path.dirname(SELF), 'bootstrap', 'SUPERREELS.md');
+  let template;
+  try {
+    template = await readRegularFile(templatePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      fail(`Missing bootstrap/SUPERREELS.md at ${templatePath}. Run --mode bootstrap from a complete SuperReels checkout or npm distribution.`);
+    }
+    throw error;
+  }
+  const launcherPath = path.join(dest, 'install.mjs');
+  const tokens = new Map([
+    ['{{INSTALLER_PATH_BASE64}}', () => Buffer.from(launcherPath, 'utf8').toString('base64')],
+    ['{{INSTALLER_PATH_JSON}}', () => JSON.stringify(launcherPath)],
+    ['{{INSTALLER_PATH}}', () => legacyInstallerPath(launcherPath)],
+  ]);
+  const skillText = template.toString('utf8')
+    .replace(/\{\{INSTALLER_PATH(?:_BASE64|_JSON)?\}\}/gu, (token) => tokens.get(token)());
+  if (/\{\{INSTALLER_PATH/u.test(skillText)) fail('bootstrap/SUPERREELS.md left an unrendered installer token.');
+  return skillText;
+}
+
+async function installLauncher({ dest, harness, skillText, guideBytes, preflight }) {
+  const { skillsRoot, opencode, oldFingerprint, existedBefore } = preflight;
+  const launcherBytes = await readFile(SELF);
+  const desired = await digestEntries([
+    { rel: 'SKILL.md', content: Buffer.from(skillText) },
+    { rel: 'install.mjs', content: launcherBytes },
+    { rel: 'guide/AGENTS.md', content: guideBytes },
+  ]);
+  if (existedBefore && await receiptDigest(dest) === desired) {
+    console.log(`Up to date: SuperReels installer skill for ${harness.displayName} at ${dest}`);
+    return;
+  }
+  await ensureDir(opencode);
+  const release = await writeExclusiveLock(opencode);
+  try {
+    await recoverUnderLock(opencode, 'bootstrap');
+    await ensureDir(skillsRoot);
+    const observed = await planFingerprint(dest, true);
+    if (observed !== oldFingerprint) fail(`Installer skill target changed during preflight: ${dest}`);
+    const scratch = path.join(opencode, `.hyperframes-bootstrap-stage-${randomUUID()}`);
+    await ensureDir(scratch);
+    const stage = path.join(scratch, NEW_LAUNCHER_ID);
+    await ensureDir(stage);
+    await writeFile(path.join(stage, 'SKILL.md'), skillText, { flag: 'wx' });
+    await copyFile(SELF, path.join(stage, 'install.mjs'), fsConstants.COPYFILE_EXCL);
+    await ensureDir(path.join(stage, 'guide'));
+    await writeFile(path.join(stage, 'guide', 'AGENTS.md'), guideBytes, { flag: 'wx' });
+    const stagedDigest = await treeDigest(stage);
+    if (stagedDigest !== desired) fail('Installer skill staging content did not match the validated bundle.');
+    await writeReceipt(stage, stagedDigest);
+    const backup = path.join(opencode, `.hyperframes-bootstrap-backup-${randomUUID()}`);
+    await ensureDir(backup);
+    const entries = [{ id: NEW_LAUNCHER_ID, old: oldFingerprint, next: stagedDigest }];
+    await savePlan(opencode, scratch, {
+      version: PLAN_VERSION, kind: 'bootstrap', scratch: path.basename(scratch), backup: path.basename(backup), entries,
+    });
+    try {
+      const entry = entries[0];
+      const liveFp = await planFingerprint(dest, true);
+      if (liveFp !== entry.old) throw new Error(`Installer skill target changed during preflight: ${dest}`);
+      const stagedFp = await planFingerprint(stage, true);
+      if (stagedFp !== entry.next) throw new Error(`Staged installer skill content changed: ${stage}`);
+      if (entry.old !== null) await renameToAbsent(dest, path.join(backup, NEW_LAUNCHER_ID), 'Saved previous installer skill');
+      await rename(stage, dest);
+      await renameToAbsent(
+        path.join(opencode, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
+        'Committed transaction record',
+      );
+    } catch (error) {
+      throw await rollbackAfterFailure(opencode, backup, error, 'bootstrap');
+    }
+    console.log(`Installed or refreshed the SuperReels installer skill for ${harness.displayName} at ${dest}`);
+    console.log(`Recoverable staging/backup retained at ${scratch}${existedBefore ? ` and ${backup}` : ''}`);
+  } finally {
+    await release();
+  }
+}
+
+async function installBootstrapSkill({ harness: harnessId, repo }) {
+  const home = await homeDirectory();
+  const harness = harnessId ? resolveHarness(harnessId) : await pickHarness(home);
+  const dest = await harnessDestination(harness, home);
+  const skillText = await renderLauncherSkill(dest);
+  // Preflight the launcher destination first: a refused launcher must not
+  // create or seed the cache.
+  const launcher = await preflightLauncher(dest);
+  const cacheRoot = await cacheRootPath(home);
+  // A ready cache is verified and reused, never overwritten by bootstrap. An
+  // owned-but-incomplete cache (marker published, no current pointer yet, e.g.
+  // a crash between those two writes) is retried under the cache lock;
+  // unmanaged or damaged state is refused before any write.
+  const initialState = await cacheState(cacheRoot);
+  let packRoot;
+  let cacheMeta;
+  if (initialState && initialState.state === 'ready') {
+    packRoot = initialState.cache.packRoot;
+    cacheMeta = initialState.cache.meta;
+    if (repo !== undefined) {
+      console.log(`Existing verified SuperReels cache at ${cacheRoot} was reused; --repo was not used to refresh it. Run --mode cache-refresh --revision <git-revision> to refresh.`);
+    }
+  } else {
+    const source = await prepareNewCacheSource({ repo, home });
+    try {
+      await validatePack(source.packRoot);
+      const contentId = `sha256:${await treeDigest(source.packRoot)}`;
+      const meta = {
+        revision: source.revision ?? null,
+        revisionKind: source.revision ? 'git-head' : 'content-sha256',
+        contentId,
+        upstream: source.upstream ?? DEFAULT_REPO,
+        source: source.source,
+        release: source.release ?? null,
+        createdAt: new Date().toISOString(),
+      };
+      await ensureCacheRoot(cacheRoot);
+      const release = await writeExclusiveLock(cacheRoot);
+      let created;
+      let concurrent = false;
+      try {
+        // Re-probe under the lock: a concurrent bootstrap may have published a
+        // pointer after our preflight. Reuse it rather than overwrite it.
+        const locked = await cacheState(cacheRoot);
+        if (locked && locked.state === 'ready') {
+          created = locked.cache;
+          concurrent = true;
+        } else {
+          created = await createCacheGeneration({ root: cacheRoot, packRoot: source.packRoot, meta });
+        }
+      } finally {
+        await release();
+      }
+      packRoot = created.packRoot;
+      cacheMeta = created.meta;
+      if (concurrent) {
+        console.log(`A concurrent bootstrap published the SuperReels cache at ${cacheRoot}; reusing it (${describeCacheMeta(cacheMeta)}).`);
+      } else {
+        console.log(`SuperReels cache populated at ${cacheRoot} (${describeCacheMeta(cacheMeta)})`);
+        if (source.source === 'legacy') {
+          console.log('Seeded the SuperReels cache from the verified legacy snapshot; the old install-hyperframes-skills launcher and receipt were left unchanged.');
+        }
+      }
+    } finally {
+      await source.cleanup?.();
+    }
+  }
+  const bundle = await validatePack(packRoot);
+  await installLauncher({ dest, harness, skillText, guideBytes: Buffer.from(bundle.sourceGuide, 'utf8'), preflight: launcher });
+  console.log(`Using verified SuperReels cache at ${cacheRoot} (${describeCacheMeta(cacheMeta)})`);
+}
+
+// --- Skill-facing cache modes ------------------------------------------------
+
+async function assertProjectAllowed(projectPath, confirmHome) {
+  const project = await realpath(path.resolve(projectPath));
+  const home = await homeDirectory();
+  const isHome = await sameDirectory(project, home);
+  if (isHome && confirmHome !== true) {
+    fail(`Refusing to target the home directory (${project}). Show the target, get explicit confirmation, then pass --confirm-home.`);
+  }
+  return { project, home, isHome };
+}
+
+function safeUpstream(upstream) {
+  if (typeof upstream !== 'string' || upstream.trim() === '') return DEFAULT_REPO;
+  // Never echo the value: persisted metadata is untrusted and may carry
+  // control characters or credentials.
+  if (/[\x00-\x1f\x7f]/u.test(upstream) || upstream.startsWith('-')) {
+    fail('Refusing unsafe cache upstream metadata (control characters or a leading dash).');
+  }
+  if (/^https:\/\//iu.test(upstream)) {
+    let url;
+    try { url = new URL(upstream); } catch {
+      fail('Refusing invalid HTTPS cache upstream metadata.');
+    }
+    if (url.username || url.password || url.search || url.hash) {
+      fail('Refusing cache upstream metadata with embedded credentials, a query, or a fragment.');
+    }
+    return upstream;
+  }
+  if (!path.isAbsolute(upstream)) {
+    fail('Cache upstream metadata must be an HTTPS URL or an absolute path.');
+  }
+  return upstream;
+}
+
+// Validates a cache-bootstrap --repo before any clone or staging, without
+// echoing the value. Local paths (including relative ones) keep their legacy
+// compatibility; only the HTTPS form gets the stricter metadata rules.
+function validateCacheRepo(repo) {
+  if (/[\x00-\x1f\x7f]/u.test(repo)) fail('Refusing a --repo value with control characters.');
+  if (/^https:\/\//iu.test(repo)) {
+    let url;
+    try { url = new URL(repo); } catch { fail('Invalid HTTPS --repo URL for the SuperReels cache.'); }
+    if (url.username || url.password) fail('HTTPS --repo for the SuperReels cache cannot contain embedded credentials.');
+    if (url.search) fail('HTTPS --repo for the SuperReels cache cannot contain query parameters.');
+    if (url.hash) fail('HTTPS --repo for the SuperReels cache cannot contain a fragment.');
+  }
+  return repo;
+}
+
+// Read-only upstream check: `git ls-remote <upstream> HEAD`, bounded by a short
+// deadline, with no prompts, credentials, or writes to the cache or project.
+async function lsRemoteHead(upstream) {
+  try {
+    const output = await runGit(['ls-remote', '--', upstream, 'HEAD'], {
+      timeoutMs: getUpdateCheckTimeoutMs(), label: 'Git update check', capture: true, hardDeadline: true,
+    });
+    const line = output.split('\n').map((value) => value.trim()).find((value) => value !== '');
+    if (!line) return null;
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64})\tHEAD$/u.exec(line);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveProject(projectPath) {
+  const project = await realpath(path.resolve(projectPath));
+  const home = await homeDirectory();
+  process.stdout.write(`${JSON.stringify({ project, isHome: await sameDirectory(project, home) })}\n`);
+}
+
+async function cacheCheck({ project, confirmHome }) {
+  await assertProjectAllowed(project, confirmHome);
+  const home = await homeDirectory();
+  const root = await cacheRootPath(home);
+  let cache = null;
+  let cacheError = null;
+  try {
+    cache = await inspectCache(root);
+  } catch (error) {
+    cacheError = error.message;
+  }
+  const upstream = safeUpstream(cache ? cache.meta.upstream : DEFAULT_REPO);
+  const upstreamRev = await lsRemoteHead(upstream);
+  const base = { cachePath: root, upstream: upstreamRev };
+  let result;
+  if (cacheError) {
+    result = { status: 'unavailable', cached: null, cachedKind: null, source: null, cachedRelease: null, reason: 'invalid-cache', message: cacheError, ...base };
+  } else if (!cache) {
+    result = { status: 'unavailable', cached: null, cachedKind: null, source: null, cachedRelease: null, reason: 'no-valid-cache', ...base };
+  } else {
+    const { revision, revisionKind, contentId, source, release } = cache.meta;
+    const common = { cached: revision ?? contentId, cachedKind: revisionKind, source, cachedRelease: release, ...base };
+    if (upstreamRev === null) {
+      result = { status: 'unavailable', reason: 'upstream-unreachable', ...common };
+    } else if (revision !== null && revision === upstreamRev) {
+      result = { status: 'current', ...common };
+    } else {
+      result = { status: 'different', reason: revision === null ? 'content-id-cache' : 'revision-differs', ...common };
+    }
+  }
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+}
+
+async function cacheRefresh({ project, revision, confirmHome }) {
+  await assertProjectAllowed(project, confirmHome);
+  const home = await homeDirectory();
+  const root = await cacheRootPath(home);
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  const existing = info ? await inspectCache(root) : null;
+  if (!existing) {
+    fail(`No usable SuperReels cache at ${root} to refresh. Run --mode bootstrap first.`);
+  }
+  const upstream = safeUpstream(existing.meta.upstream);
+  const gitTimeoutMs = getGitTimeoutMs();
+  const tempRoot = await realpath(await mkdtemp(path.join(os.tmpdir(), 'hyperframes-refresh-')));
+  const cloneDest = path.join(tempRoot, 'repo');
+  await runGit(['clone', '--quiet', '--depth', '1', '--', upstream, cloneDest], { timeoutMs: gitTimeoutMs, hardDeadline: true });
+  await assertNoSymlinkComponents(cloneDest, { allowMissing: false });
+  const head = (await runGit(['-C', cloneDest, 'rev-parse', 'HEAD'], {
+    timeoutMs: gitTimeoutMs, label: 'Git revision lookup', capture: true, hardDeadline: true,
+  })).trim();
+  if (head !== revision) {
+    fail(`The upstream revision changed: approved ${revision}, but the fetch resolved to ${head}. Refusing to refresh; the existing cache is unchanged.`);
+  }
+  const packRoot = path.join(cloneDest, 'pack');
+  await validatePack(packRoot);
+  const contentId = `sha256:${await treeDigest(packRoot)}`;
+  const meta = {
+    revision: head, revisionKind: 'git-head', contentId, upstream, source: 'git', release: null, createdAt: new Date().toISOString(),
+  };
+  await ensureCacheRoot(root);
+  const release = await writeExclusiveLock(root);
+  let created = null;
+  try {
+    // Re-verify the live pointer under the lock: a concurrent refresh or an
+    // out-of-band edit since the preflight must not be silently overwritten by
+    // this stale run.
+    const current = await inspectCache(root);
+    if (!current) fail(`The SuperReels cache at ${root} disappeared before the refresh could publish. Rerun --mode bootstrap.`);
+    if (current.meta.generation !== existing.meta.generation || current.meta.generationDigest !== existing.meta.generationDigest) {
+      if (current.meta.revision === head) {
+        console.log(`SuperReels cache at ${root} is already at git revision ${head}; no refresh was needed.`);
+      } else {
+        fail(`SuperReels cache changed while refreshing (now ${describeCacheMeta(current.meta)}); refusing to overwrite the newer state. Rerun the update check and refresh again.`);
+      }
+    } else {
+      created = await createCacheGeneration({ root, packRoot, meta });
+    }
+  } finally {
+    await release();
+  }
+  if (created) {
+    console.log(`Refreshed SuperReels cache at ${root} to git revision ${head}`);
+    console.log(`Verified cache generation ${created.meta.generation} (${describeCacheMeta(created.meta)})`);
+  }
+  console.log(`Source clone retained for this run at ${tempRoot}`);
+}
+
+async function cacheInstall({ project, confirmHome }) {
+  const { project: canonicalProject } = await assertProjectAllowed(project, confirmHome);
+  const home = await homeDirectory();
+  const root = await cacheRootPath(home);
+  const info = await lstat(root).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (!info) fail(`No SuperReels cache at ${root}. Run --mode bootstrap first.`);
+  await inspectCache(root); // read-only preflight before any lock write
+  const release = await writeExclusiveLock(root);
+  let released = false;
+  let snapshotPack;
+  try {
+    const cache = await inspectCache(root);
+    if (!cache) fail(`No verified SuperReels cache at ${root}. Run --mode bootstrap first.`);
+    const snapshotTemp = await realpath(await mkdtemp(path.join(os.tmpdir(), 'superreels-cache-')));
+    const snapshot = path.join(snapshotTemp, 'generation');
+    await copyTree(cache.generationDir, snapshot);
+    const verified = await assertOwnedAndUnmodified(snapshot);
+    if (verified !== cache.meta.generationDigest) {
+      fail(`SuperReels cache snapshot failed verification at ${snapshot} (expected generation digest ${cache.meta.generationDigest}); nothing was installed.`);
+    }
+    snapshotPack = path.join(snapshot, 'pack');
+    await validatePack(snapshotPack);
+    console.log(`Cache snapshot retained for this run at ${snapshotTemp}`);
+    await release();
+    released = true;
+  } finally {
+    if (!released) await release();
+  }
+  await installProject({ projectPath: canonicalProject, packRoot: snapshotPack });
+}
+
+// --- Option 3: global multi-harness skill installer --------------------------
+// Option 3 and `--mode global` share one flow: choose harnesses, then install
+// the bundled eight skills and their managed guide into each selected
+// harness's user-global destinations. The registry and the interactive picker
+// live in sibling modules imported only on this path, so the installed
+// launcher keeps working standalone. The fixed SuperReels cache and the legacy
+// installer tree are never read or written here: the source is always the pack
+// bundled beside install.mjs.
+
+async function loadGlobalModule(name) {
+  try {
+    return await import(new URL(name, import.meta.url).href);
+  } catch (error) {
+    fail(`A global install needs the ${name} module beside this installer (expected at ${path.join(path.dirname(SELF), name)}). `
+      + `This distribution is incomplete or the module failed to load: ${error.message} `
+      + 'Run SuperReels from a complete checkout or npm package.');
+  }
+}
+
+// True when `child` is `parent` itself or lives anywhere inside it.
+function pathInside(child, parent) {
+  const rel = path.relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+// Narrows one registry entry to the shapes the plan can represent: an absolute
+// harness anchor whose skills live in a `skills` directory, and an absolute
+// guide whose basename is a supported global guide name. Duplicate ids must
+// agree; anything else is refused before any path is read or written.
+function validateHarnessEntry(entry, seen) {
+  if (!entry || typeof entry !== 'object') fail('The global harness registry returned an invalid entry.');
+  const { id, name, skillsDir, guidePath } = entry;
+  if (typeof id !== 'string' || id.trim() === '') fail('A global harness registry entry has no id.');
+  if (typeof name !== 'string' || name.trim() === '') fail(`The global harness entry ${id} has no display name.`);
+  if (typeof skillsDir !== 'string' || !path.isAbsolute(skillsDir)) {
+    fail(`The global harness entry ${id} must resolve an absolute global skills directory.`);
+  }
+  if (typeof guidePath !== 'string' || !path.isAbsolute(guidePath)) {
+    fail(`The global harness entry ${id} must resolve an absolute global guide path.`);
+  }
+  const resolvedSkills = path.resolve(skillsDir);
+  const resolvedGuide = path.resolve(guidePath);
+  if (path.basename(resolvedSkills) !== 'skills') {
+    fail(`The global harness entry ${id} must install skills into a "skills" directory: ${resolvedSkills}.`);
+  }
+  const guideName = path.basename(resolvedGuide);
+  if (!supportedGlobalGuideNames().has(guideName)) {
+    fail(`The global harness entry ${id} uses an unsupported global guide basename ${JSON.stringify(guideName)}; `
+      + `supported names: ${[...supportedGlobalGuideNames()].join(', ')}.`);
+  }
+  const prior = seen.get(id);
+  if (prior && (prior.skillsDir !== resolvedSkills || prior.guidePath !== resolvedGuide)) {
+    fail(`The global harness registry returned conflicting destinations for ${id}.`);
+  }
+  const record = { id, name, skillsDir: resolvedSkills, guidePath: resolvedGuide, guideName };
+  seen.set(id, record);
+  return record;
+}
+
+// Deduplicates destinations independently: harnesses that share a skills
+// directory become one skills job, and harnesses that share a guide path
+// become one guide job (which may sit at a different anchor, as Antigravity's
+// skills and guide do). Jobs can share an anchor/lock and still run as separate
+// transactions.
+function planGlobalJobs(chosen) {
+  const skillGroups = new Map();
+  const guideGroups = new Map();
+  for (const entry of chosen) {
+    const anchor = path.dirname(entry.skillsDir);
+    let group = skillGroups.get(anchor);
+    if (!group) {
+      group = { type: 'skills', anchor, skillsDir: entry.skillsDir, harnesses: [] };
+      skillGroups.set(anchor, group);
+    }
+    if (!group.harnesses.includes(entry)) group.harnesses.push(entry);
+
+    const guideAnchor = path.dirname(entry.guidePath);
+    let guide = guideGroups.get(entry.guidePath);
+    if (!guide) {
+      guide = { type: 'guide', anchor: guideAnchor, guidePath: entry.guidePath, guideName: entry.guideName, harnesses: [] };
+      guideGroups.set(entry.guidePath, guide);
+    }
+    if (!guide.harnesses.includes(entry)) guide.harnesses.push(entry);
+  }
+  const list = [...skillGroups.values(), ...guideGroups.values()];
+  const anchors = [...new Set(list.map((job) => job.anchor))];
+  return { list, anchors };
+}
+
+// Option 3 must leave both caches alone even when an environment override
+// points a harness at them. Refuse any destination that is one of the caches
+// or lies inside one; an anchor that merely has a cache as an unrelated
+// sibling (e.g. ~/.agents beside ~/.agents/SuperReels) is allowed.
+async function assertGlobalTargetsOutsideCaches(jobs, home) {
+  const protectedRoots = [
+    { path: await cacheRootPath(home), label: 'fixed SuperReels cache' },
+    { path: await bootstrapRoot(home), label: 'legacy installer tree' },
+  ];
+  for (const job of jobs) {
+    const targets = [{ path: job.anchor, what: `${job.type} anchor` }];
+    if (job.type === 'skills') targets.push({ path: job.skillsDir, what: 'skills destination' });
+    else targets.push({ path: job.guidePath, what: 'guide destination' });
+    for (const target of targets) {
+      for (const root of protectedRoots) {
+        if (pathInside(target.path, root.path)) {
+          fail(`Refusing to install globally: the ${target.what} ${target.path} is inside the ${root.label} at ${root.path}. `
+            + 'Option 3 never reads or writes the SuperReels cache or the legacy installer tree.');
+        }
+      }
+    }
+  }
+}
+
+async function preflightGlobalSkills(job, bundle) {
+  const skillsRoot = job.skillsDir;
+  await assertNoSymlinkComponents(skillsRoot);
+  const changedSkills = [];
+  const oldFingerprints = new Map();
+  for (const { id, dir } of bundle.skills) {
+    await assertNoPortableNameCollision(skillsRoot, id);
+    const dest = path.join(skillsRoot, id);
+    const old = await assertOwnedAndUnmodified(dest);
+    oldFingerprints.set(id, old);
+    const sourceDigest = await treeDigest(dir);
+    if (old === null || old !== sourceDigest) changedSkills.push({ id, dir, old });
+  }
+  return {
+    ...job, bundle, skillsRoot, skillCount: bundle.skills.length, changedSkills, oldFingerprints,
+    changedCount: changedSkills.length,
+  };
+}
+
+async function preflightGlobalGuide(job, section) {
+  const guidePath = job.guidePath;
+  await assertNoSymlinkComponents(guidePath);
+  const guideBytes = await readRegularFile(guidePath, true);
+  // Decode strictly so writing back never replaces a recipient's non-UTF-8
+  // bytes; ignoreBOM keeps a leading U+FEFF round-tripping.
+  let existingGuide = '';
+  if (guideBytes) {
+    try {
+      existingGuide = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(guideBytes);
+    } catch {
+      fail(`Global guide is not valid UTF-8: ${guidePath}. Convert it to UTF-8 and rerun; nothing was changed.`);
+    }
+  }
+  const desiredGuide = managedGuide(existingGuide, section, `Global guide ${guidePath}`);
+  const desiredBytes = Buffer.from(desiredGuide, 'utf8');
+  const guideChanged = !guideBytes || !guideBytes.equals(desiredBytes);
+  return { ...job, existingGuide, originalBytes: guideBytes, desiredGuide, desiredBytes, guideChanged, changedCount: guideChanged ? 1 : 0 };
+}
+
+async function preflightGlobalJob(job, bundle, section) {
+  await assertNoSymlinkComponents(job.anchor);
+  return job.type === 'skills' ? preflightGlobalSkills(job, bundle) : preflightGlobalGuide(job, section);
+}
+
+// Reports the exact read/write destinations and the harnesses each path
+// serves, and marks unchanged destinations so a rerun is legible.
+function reportGlobalDestinations(prepared) {
+  console.log(`Global install: ${prepared.length} destination group(s) preflighted before any write.`);
+  for (const job of prepared) {
+    const names = job.harnesses.map((entry) => entry.name).join(', ');
+    if (job.type === 'skills') {
+      const status = job.changedCount === 0 ? 'unchanged' : `${job.changedCount} of ${job.skillCount} skill(s) to update`;
+      console.log(`  skills ${job.skillsRoot} — ${status}; harnesses: ${names}`);
+    } else {
+      console.log(`  guide  ${job.guidePath} — ${job.guideChanged ? 'guide to update' : 'guide unchanged'}; harnesses: ${names}`);
+    }
+  }
+}
+
+async function commitGlobalSkillsJob(job) {
+  const { anchor, skillsRoot } = job;
+  await ensureDir(anchor);
+  const release = await writeExclusiveLock(anchor);
+  try {
+    await recoverUnderLock(anchor, 'global');
+    await ensureDir(skillsRoot);
+    // Recheck every destination under the exclusive lock before any live
+    // write, exactly as the project install does: a changed destination must
+    // still match its preflight fingerprint, and an unchanged one must still
+    // match the source, or the install stops and rolls back.
+    const changedIds = new Set(job.changedSkills.map((item) => item.id));
+    for (const { id, dir } of job.bundle.skills) {
+      const dest = path.join(skillsRoot, id);
+      await assertNoPortableNameCollision(skillsRoot, id);
+      const observed = await assertOwnedAndUnmodified(dest);
+      if ((observed !== null) !== (job.oldFingerprints.get(id) !== null)) {
+        fail(`Global install target changed during preflight: ${dest}`);
+      }
+      if (changedIds.has(id)) {
+        if (observed !== job.oldFingerprints.get(id)) fail(`Global install target changed during preflight: ${dest}`);
+      } else if (observed !== null && await treeDigest(dir) !== observed) {
+        fail(`Global install target changed during preflight: ${dest}`);
+      }
+    }
+    const scratch = path.join(anchor, `.hyperframes-global-stage-${randomUUID()}`);
+    await ensureDir(scratch);
+    const stageSkills = path.join(scratch, 'skills');
+    await ensureDir(stageSkills);
+    const stagedDigests = new Map();
+    for (const { id, dir } of job.changedSkills) {
+      const staged = path.join(stageSkills, id);
+      await copyTree(dir, staged);
+      // One verified staged digest feeds both the receipt and the plan.
+      const stagedDigest = await treeDigest(staged);
+      await writeReceipt(staged, stagedDigest);
+      stagedDigests.set(id, stagedDigest);
+    }
+    const backup = path.join(anchor, `.hyperframes-global-backup-${randomUUID()}`);
+    await ensureDir(backup);
+    const entries = job.changedSkills.map(({ id, old }) => ({ id, old, next: stagedDigests.get(id) }));
+    await savePlan(anchor, scratch, {
+      version: PLAN_VERSION, kind: 'global',
+      scratch: path.basename(scratch), backup: path.basename(backup), entries,
+    });
+    try {
+      for (const entry of entries) {
+        await promoteStagedSkill({
+          entry, live: path.join(skillsRoot, entry.id), staged: path.join(stageSkills, entry.id), backupDir: backup,
+        });
+      }
+      await renameToAbsent(
+        path.join(anchor, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
+        'Committed transaction record',
+      );
+    } catch (error) {
+      throw await rollbackAfterFailure(anchor, backup, error, 'global');
+    }
+    console.log(`Installed or refreshed ${job.changedSkills.length} skill(s) into ${skillsRoot}`);
+    console.log(`Recoverable staging/backup retained at ${scratch} and ${backup}`);
+  } finally {
+    await release();
+  }
+}
+
+async function commitGlobalGuideJob(job) {
+  const { anchor, guidePath } = job;
+  await ensureDir(anchor);
+  const release = await writeExclusiveLock(anchor);
+  try {
+    await recoverUnderLock(anchor, 'global');
+    // Guide-only jobs must not create an unused skills directory: only this
+    // guide's own anchor is ensured above.
+    const currentBytes = await readRegularFile(guidePath, true);
+    const stable = job.originalBytes === null
+      ? currentBytes === null
+      : currentBytes !== null && currentBytes.equals(job.originalBytes);
+    if (!stable) fail(`Global guide changed during preflight: ${guidePath}`);
+    const scratch = path.join(anchor, `.hyperframes-global-stage-${randomUUID()}`);
+    await ensureDir(scratch);
+    const stage = path.join(scratch, 'AGENTS.md');
+    const liveInfo = await lstat(guidePath).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    await writeFile(stage, job.desiredGuide, { flag: 'wx', mode: liveInfo ? liveInfo.mode & 0o777 : 0o644 });
+    // The published hard link inherits the stage's permissions: keep the old
+    // guide's exact mode (writeFile's mode is umask-masked); a brand new guide
+    // keeps the baseline writeFile mode.
+    if (liveInfo && process.platform !== 'win32') await chmod(stage, liveInfo.mode & 0o777);
+    const stageInfo = await lstat(stage, { bigint: true });
+    if (!stageInfo.isFile()) fail(`Staged global guide is not a regular file: ${stage}`);
+    const backup = path.join(anchor, `.hyperframes-global-backup-${randomUUID()}`);
+    await ensureDir(backup);
+    const entry = {
+      id: 'AGENTS.md',
+      old: job.originalBytes ? sha256Hex(job.originalBytes) : null,
+      next: sha256Hex(Buffer.from(job.desiredGuide)),
+      dev: String(stageInfo.dev),
+      ino: String(stageInfo.ino),
+    };
+    await savePlan(anchor, scratch, {
+      version: PLAN_VERSION, kind: 'global', guideName: job.guideName,
+      scratch: path.basename(scratch), backup: path.basename(backup), entries: [entry],
+    });
+    try {
+      await promoteStagedGuide({
+        entry, live: guidePath, captured: path.join(backup, 'AGENTS.md'), stage,
+        originalBytes: job.originalBytes, label: `Global guide ${job.guideName}`,
+      });
+      await renameToAbsent(
+        path.join(anchor, JOURNAL_NAME), path.join(backup, 'committed-transaction.json'),
+        'Committed transaction record',
+      );
+    } catch (error) {
+      throw await rollbackAfterFailure(anchor, backup, error, 'global');
+    }
+    console.log(`Updated the global guide at ${guidePath}`);
+    console.log(`Recoverable staging/backup retained at ${scratch} and ${backup}`);
+  } finally {
+    await release();
+  }
+}
+
+async function installGlobal() {
+  // Bundled-pack only: never Git, the network, or either cache.
+  const packRoot = await bundledPackRoot();
+  if (!packRoot) {
+    fail('A global install needs the pack bundled beside install.mjs; none was found. '
+      + 'Run SuperReels from a complete checkout or npm package (npx superreels).');
+  }
+  const bundle = await validatePack(packRoot);
+  const section = bundle.sourceGuide.slice(bundle.sourceGuide.indexOf(BEGIN), bundle.sourceGuide.indexOf(END) + END.length);
+
+  const registry = await loadGlobalModule('harnesses.mjs');
+  if (typeof registry.globalHarnesses !== 'function') {
+    fail('The global harness registry (harnesses.mjs) does not export globalHarnesses().');
+  }
+  setGlobalGuideNames(registry.GLOBAL_GUIDE_NAMES);
+
+  const home = await homeDirectory();
+  const rawEntries = await registry.globalHarnesses(home);
+  if (!Array.isArray(rawEntries) || rawEntries.length === 0) fail('No supported global harness was found; nothing was installed.');
+  const seenIds = new Map();
+  const supported = rawEntries.map((entry) => validateHarnessEntry(entry, seenIds));
+
+  if (!process.stdin.isTTY) {
+    fail('A global install needs an interactive terminal to choose harnesses (stdin is not a TTY). '
+      + 'Rerun in a terminal; no files were written.');
+  }
+  const picker = await loadGlobalModule('global-picker.mjs');
+  if (typeof picker.pickGlobalHarnesses !== 'function') {
+    fail('The global harness picker (global-picker.mjs) does not export pickGlobalHarnesses().');
+  }
+  const byId = new Map(supported.map((entry) => [entry.id, entry]));
+  const picked = await picker.pickGlobalHarnesses(supported, { input: process.stdin, output: process.stdout });
+  const chosen = [];
+  for (const item of Array.isArray(picked) ? picked : []) {
+    const entry = byId.get(item && item.id);
+    if (entry && !chosen.includes(entry)) chosen.push(entry);
+  }
+  if (chosen.length === 0) {
+    console.log('Global install cancelled; no files were written.');
+    return;
+  }
+
+  const jobs = planGlobalJobs(chosen);
+  await assertGlobalTargetsOutsideCaches(jobs.list, home);
+  // Roll back any interrupted global plan at every selected anchor before the
+  // read-only preflight, so preflight sees a consistent state. Without a plan
+  // this creates nothing.
+  for (const anchor of jobs.anchors) await recoverAbandonedTransaction(anchor, 'global');
+  // Preflight every destination (read-only) before modifying any of them.
+  const prepared = [];
+  for (const job of jobs.list) prepared.push(await preflightGlobalJob(job, bundle, section));
+  reportGlobalDestinations(prepared);
+
+  const changedJobs = prepared.filter((job) => job.changedCount > 0);
+  if (changedJobs.length === 0) {
+    console.log('All selected global destinations are already up to date; nothing was written.');
+    return;
+  }
+  // Commit each group in turn; a later failure reports the destinations that
+  // already completed.
+  const completed = [];
+  for (const job of changedJobs) {
+    try {
+      if (job.type === 'skills') await commitGlobalSkillsJob(job);
+      else await commitGlobalGuideJob(job);
+      completed.push(job);
+    } catch (error) {
+      if (completed.length) {
+        const done = completed.map((item) => (item.type === 'skills' ? item.skillsRoot : item.guidePath)).join(', ');
+        console.error(`Global install stopped after completing these destinations: ${done}.`);
+      }
+      throw error;
+    }
+  }
+}
+
 async function menu() {
   if (!process.stdin.isTTY) fail(`No arguments supplied and stdin is not a TTY.\n\n${usage()}`);
   const destination = path.resolve(process.cwd());
-  let bootstrapDir = null;
-  try { bootstrapDir = await bootstrapRoot(); } catch { /* show a plain option 3 */ }
   const lines = [
-    'HyperFrames skills installer',
+    'SuperReels installer',
     `  1) Install in the current project directory: ${destination}`,
-    '  2) Global placeholder (writes nothing)',
-    bootstrapDir
-      ? `  3) Install global bootstrap at ${bootstrapDir} and populate its cache`
-      : '  3) Install global bootstrap and populate its cache',
+    '  2) Install the SuperReels installer skill and offline cache',
+    '  3) Install skills globally (not recommended)',
+    'Global installation adds the skills and their selection guidance across projects,',
+    'where they may conflict with your existing skills or instructions.',
     'Choose 1, 2, or 3: ',
   ];
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -1567,11 +2863,8 @@ async function menu() {
     });
     if (!['1', '2', '3'].includes(answer.trim())) fail('Invalid selection (or input closed); choose 1, 2, or 3.');
     if (answer.trim() === '1') return installProject({ projectPath: destination });
-    if (answer.trim() === '2') {
-      console.log('Global placeholder selected; no files were written.');
-      return;
-    }
-    return installBootstrap({});
+    if (answer.trim() === '2') return installBootstrapSkill({});
+    return installGlobal();
   } finally {
     rl.close();
   }
@@ -1586,15 +2879,18 @@ async function main() {
     return;
   }
   if (!args.mode) return menu();
-  if (args.mode === 'global') {
-    console.log('Global placeholder selected; no files were written.');
-    return;
-  }
+  if (args.mode === 'global') return installGlobal();
   if (args.mode === 'local') return installProject({ ...args, projectPath: args.project });
-  return installBootstrap(args);
+  if (args.mode === 'legacy-bootstrap') return installBootstrap(args);
+  if (args.mode === 'bootstrap') return installBootstrapSkill({ harness: args.harness, repo: args.repo });
+  if (args.mode === 'resolve-project') return resolveProject(args.project);
+  if (args.mode === 'cache-check') return cacheCheck({ project: args.project, confirmHome: args['confirm-home'] === true });
+  if (args.mode === 'cache-refresh') return cacheRefresh({ project: args.project, revision: args.revision, confirmHome: args['confirm-home'] === true });
+  if (args.mode === 'cache-install') return cacheInstall({ project: args.project, confirmHome: args['confirm-home'] === true });
+  fail(`Unsupported --mode: ${args.mode}`);
 }
 
 main().catch((error) => {
-  console.error(`HyperFrames skills installer: ${error.message}`);
+  console.error(`SuperReels installer: ${error.message}`);
   process.exitCode = 1;
 });

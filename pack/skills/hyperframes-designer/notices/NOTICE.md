@@ -1,4 +1,4 @@
-# HyperFrames workflow bundle — notices and provenance
+# SuperReels — notices and provenance
 
 ## First-party source and changes
 
@@ -16,7 +16,9 @@ local designer skill. It is included under Apache-2.0 with the user's approval.
 Its `SKILL.md` was adjusted for this fork: references to omitted examples and
 the private research archive were removed; the update guidance now assigns
 updates to this bundle's pack installer; optional upstream skills that are not
-included are identified as external.
+included are identified as external. `motion-designer` is likewise first-party
+content authored by Cristi and bundled under Apache-2.0; it ships `SKILL.md`,
+`LIBRARY.md`, and `motion-kit.js`.
 
 The following upstream files are intentionally modified in this bundle:
 
@@ -41,7 +43,22 @@ The following upstream files are intentionally modified in this bundle:
   this bundle's helper emits no telemetry, and to distinguish the unchanged
   official CLI's telemetry and opt-outs.
 - `skills/hyperframes-designer/SKILL.md`: stale local example/research paths and
-  fork update directions were revised as described above.
+  fork update directions were revised as described above; the skill now resolves
+  the bundled `hyperframes` sibling before any global npm copy and states one
+  launcher invocation and the pack-owned update/pinned-CLI convention.
+- `skills/hyperframes/scripts/plugin-cli.mjs`: the standalone selection now pins
+  the tested release exactly (`hyperframes@0.9.72`, `PINNED_CLI`) instead of a
+  floating `>=` range; `CLI_FLOOR`, the `--cli-version` override, the
+  `HYPERFRAMES_STANDALONE_CLI_VERSION` override and the plugin-manifest pin are
+  unchanged, so a true upstream standalone install keeps its own behaviour.
+- `skills/hyperframes/references/plugin-installation.md`: documents the pinned
+  default and adds the SuperReels-pack (receipt-managed fork) invocation and
+  update rules.
+- `skills/hyperframes/references/skill-lifecycle.md`: the core set and update
+  commands are scoped away from the receipt-managed pack, whose installer owns
+  updates.
+- `skills/hyperframes-cli/SKILL.md`: the runtime line states the pinned release's
+  Node floor (22.12+) instead of the looser `Node.js 22+`.
 
 Other source files are from the identified upstream revision, subject to the
 filters below. This release intentionally omits upstream `*.test.*` and

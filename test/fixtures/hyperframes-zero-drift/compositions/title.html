@@ -1,0 +1,67 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: var(--ground, #f2b544);
+      font-family: var(--font-display, "Archivo Black", sans-serif);
+    }
+    #title-disc {
+      position: absolute;
+      left: 1080px;
+      top: 180px;
+      width: 720px;
+      height: 720px;
+      border-radius: 50%;
+      background: var(--accent, #e4572e);
+    }
+    #title-rule {
+      position: absolute;
+      left: 144px;
+      top: 764px;
+      width: 820px;
+      height: 14px;
+      background: var(--ink, #17264a);
+    }
+    #title-words {
+      position: absolute;
+      left: 144px;
+      top: 258px;
+      color: var(--ink, #17264a);
+      font-family: var(--font-display, "Archivo Black", sans-serif);
+      font-size: 252px;
+      line-height: 0.9;
+      letter-spacing: -0.02em;
+      text-transform: uppercase;
+    }
+    #title-a,
+    #title-b {
+      display: block;
+    }
+  </style>
+  <div id="root" data-composition-id="title" data-width="1920" data-height="1080">
+    <div id="title-disc" data-layout-ignore></div>
+    <h1 id="title-words">
+      <span id="title-a" data-var-text="title-a">ZERO</span>
+      <span id="title-b" data-var-text="title-b">DRIFT</span>
+    </h1>
+    <div id="title-rule"></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo(
+      "#title-disc",
+      { y: 560 },
+      { y: 0, duration: 0.55, ease: "expo.out" },
+      0.05,
+    );
+    tl.fromTo(
+      "#title-b",
+      { opacity: 0, filter: "blur(6px)" },
+      { opacity: 1, filter: "blur(0px)", duration: 0.13, ease: "power2.out" },
+      0.05,
+    );
+    window.__timelines["title"] = tl;
+  </script>
+</template>

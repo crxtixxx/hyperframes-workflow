@@ -1,0 +1,121 @@
+<template>
+  <style>
+    #root {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      background: var(--ground, #f2b544);
+      font-family: var(--font-display, "Archivo Black", sans-serif);
+    }
+    #card-head {
+      position: absolute;
+      left: 144px;
+      top: 150px;
+      display: flex;
+      align-items: baseline;
+      gap: 40px;
+      color: var(--ink, #17264a);
+      white-space: nowrap;
+    }
+    #card-count {
+      flex: 0 0 836px;
+      font-family: var(--font-display, "Archivo Black", sans-serif);
+      font-size: 440px;
+      line-height: 0.86;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      text-align: left;
+    }
+    #card-label {
+      flex: none;
+      font-family: var(--font-display, "Archivo Black", sans-serif);
+      font-size: 108px;
+      line-height: 1;
+      letter-spacing: 0.03em;
+    }
+    #card-fact {
+      position: absolute;
+      left: 144px;
+      top: 676px;
+      color: var(--ink, #17264a);
+      font-family: var(--font-body, "Outfit", sans-serif);
+      font-weight: 700;
+      font-size: 58px;
+      line-height: 1.2;
+      letter-spacing: 0.01em;
+    }
+    #card-track {
+      position: absolute;
+      left: 144px;
+      top: 808px;
+      width: 1632px;
+      height: 44px;
+      background: rgba(23, 38, 74, 0.18);
+    }
+    #card-bar {
+      position: absolute;
+      inset: 0;
+      background: var(--accent, #e4572e);
+      transform-origin: left center;
+    }
+    #card-scale {
+      position: absolute;
+      left: 144px;
+      top: 876px;
+      width: 1632px;
+      height: 44px;
+      color: var(--ink, #17264a);
+      font-family: var(--font-body, "Outfit", sans-serif);
+      font-weight: 700;
+      font-size: 36px;
+      line-height: 1;
+    }
+    #card-scale span {
+      position: absolute;
+      top: 0;
+    }
+    #card-s0 {
+      left: 0;
+    }
+    #card-s5 {
+      right: 0;
+    }
+  </style>
+  <div id="root" data-composition-id="card" data-width="1920" data-height="1080">
+    <div id="card-head">
+      <div id="card-count">0</div>
+      <div id="card-label" data-var-text="label">FRAMES</div>
+    </div>
+    <div id="card-fact" data-var-text="fact">5.0 s  ·  30 fps  ·  1920 × 1080</div>
+    <div id="card-track"><div id="card-bar"></div></div>
+    <div id="card-scale"><span id="card-s0">0 s</span><span id="card-s5">5 s</span></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const counter = { v: 0 };
+    const countEl = document.getElementById("card-count");
+    tl.fromTo(
+      "#card-bar",
+      { scaleX: 0 },
+      { scaleX: 1, duration: 1.2, ease: "power2.out" },
+      0.15,
+    );
+    tl.fromTo(
+      counter,
+      { v: 0 },
+      {
+        v: 150,
+        duration: 1.2,
+        ease: "power2.out",
+        onUpdate: () => {
+          countEl.textContent = String(Math.round(counter.v));
+        },
+        onComplete: () => {
+          countEl.textContent = "150";
+        },
+      },
+      0.15,
+    );
+    window.__timelines["card"] = tl;
+  </script>
+</template>

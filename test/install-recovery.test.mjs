@@ -601,7 +601,7 @@ function bootstrapCase() {
   createFixtureRepo(repo, box.env);
   const dest = bootstrapDest(box);
   const opencode = path.dirname(path.dirname(dest));
-  const installArgs = ['--mode', 'bootstrap', '--repo', repo];
+  const installArgs = ['--mode', 'legacy-bootstrap', '--repo', repo];
 
   ok(run(installArgs, { cwd: box.root, env: box.env }), 'revision-1 bootstrap');
   assert.deepEqual(tree(dest), expectedBootstrap(dest, 1), 'revision-1 bootstrap must produce the fixture revision-1 tree');
@@ -614,7 +614,7 @@ function bootstrapCase() {
   assert.ok(!existsSync(dest), 'bootstrap: the live bootstrap tree must be missing after the sentinel');
 
   const badRepo = path.join(box.root, 'missing-repo');
-  const recovery = run(['--mode', 'bootstrap', '--repo', badRepo], { cwd: box.root, env: box.env });
+  const recovery = run(['--mode', 'legacy-bootstrap', '--repo', badRepo], { cwd: box.root, env: box.env });
   badSource(recovery, 'bootstrap recovery');
   assert.ok(existsSync(dest), 'bootstrap recovery: missing component: the live bootstrap tree');
   assert.deepEqual(tree(dest), expectedBootstrap(dest, 1), 'bootstrap recovery: the full previous tree must be restored');
@@ -777,7 +777,7 @@ function bootstrapPendingCase() {
   createFixtureRepo(repo, box.env);
   const dest = bootstrapDest(box);
   const opencode = path.dirname(path.dirname(dest));
-  const installArgs = ['--mode', 'bootstrap', '--repo', repo];
+  const installArgs = ['--mode', 'legacy-bootstrap', '--repo', repo];
 
   ok(run(installArgs, { cwd: box.root, env: box.env }), 'revision-1 bootstrap');
   assert.deepEqual(tree(dest), expectedBootstrap(dest, 1), 'revision-1 bootstrap must produce the fixture revision-1 tree');
@@ -813,7 +813,7 @@ function bootstrapPendingCase() {
   // The next real bootstrap run restores the prior revision first, then
   // fails for the nonexistent source.
   const badRepo = path.join(box.root, 'missing-repo');
-  const recovery = run(['--mode', 'bootstrap', '--repo', badRepo], { cwd: box.root, env: box.env });
+  const recovery = run(['--mode', 'legacy-bootstrap', '--repo', badRepo], { cwd: box.root, env: box.env });
   badSource(recovery, 'pending bootstrap recovery');
   assert.ok(existsSync(dest), 'pending bootstrap recovery: missing component: the live bootstrap tree');
   assert.deepEqual(tree(dest), expectedBootstrap(dest, 1), 'pending bootstrap recovery: the prior revision-1 tree must be restored first');

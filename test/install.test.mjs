@@ -455,6 +455,19 @@ function assertReceipts(skillsDest, ids) {
   }
 }
 
+// A cache install from the shipped pack: eight skills with receipts and the
+// shipped managed guide, in a fresh project directory.
+function assertShippedCacheInstall(project, label) {
+  const skillsDest = path.join(project, '.opencode', 'skills');
+  assert.deepEqual(readdirSync(skillsDest).sort(), [...SKILL_IDS].sort(), `${label}: expected all eight skills`);
+  assertReceipts(skillsDest, SKILL_IDS);
+  assertManagedGuide(
+    readFileSync(path.join(project, 'AGENTS.md'), 'utf8'),
+    managedBlockOf(readFileSync(path.join(REPO_ROOT, 'pack', 'AGENTS.md'), 'utf8')),
+    `${label} guide`,
+  );
+}
+
 // The sandbox bootstrap's live cache generation, identified by the two
 // artifacts revision 2 changes plus the revision-specific data file.
 function assertBootstrapCacheGeneration(box, revision, label) {
@@ -784,7 +797,7 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   createFixtureRepo(repo, box.env);
   // The sandbox project starts empty: the cache install must create everything.
 
-  const bootstrap = runInstaller(['--mode', 'bootstrap', '--repo', repo], {
+  const bootstrap = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], {
     cwd: box.root, env: box.env,
   });
   assertInstallerSuccess(bootstrap, 'bootstrap');
@@ -795,20 +808,26 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
     'bootstrap must install under the isolated home',
   );
   const skillText = readFileSync(path.join(dest, 'SKILL.md'), 'utf8');
+  const launcherPath = path.join(dest, 'install.mjs');
   assert.ok(
-    skillText.includes(path.join(dest, 'install.mjs')),
+    skillText.includes(launcherPath),
     'bootstrap SKILL.md must render the installer placeholder with the isolated path',
   );
-  assert.ok(existsSync(path.join(dest, 'install.mjs')), 'bootstrap must ship the installer launcher');
+  assert.ok(
+    skillText.split('\n').includes(`Run: node "${launcherPath}" --mode local --source cache`),
+    'a legacy template with a compatible destination must keep its exact raw command line',
+  );
+  assert.ok(existsSync(launcherPath), 'bootstrap must ship the installer launcher');
   const receipt = JSON.parse(readFileSync(path.join(dest, '.hyperframes-install.json'), 'utf8'));
   assert.equal(receipt.version, 1, 'bootstrap receipt must use version 1');
   assert.match(receipt.digest, /^[a-f0-9]{64}$/u, 'bootstrap receipt must carry a sha256 digest');
   const cachedSkills = readdirSync(path.join(dest, '.cache', 'pack', 'skills')).sort();
   assert.deepEqual(cachedSkills, [...SKILL_IDS].sort(), 'bootstrap cache must hold all eight skills');
 
-  // Run the installer copy the bootstrap shipped, not the checkout's copy.
+  // Run the installer copy the bootstrap shipped, not the checkout's copy. The
+  // cache route never reads the Git deadline, so an invalid value is ignored.
   const cacheInstall = runInstaller(['--mode', 'local', '--source', 'cache'], {
-    cwd: box.project, env: box.env, script: path.join(dest, 'install.mjs'),
+    cwd: box.project, env: { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: 'not-a-timeout' }, script: launcherPath,
   });
   assertInstallerSuccess(cacheInstall, 'cache-source install');
   assert.match(
@@ -821,6 +840,198 @@ fixtureTest('bootstrap fills an isolated home cache and a cache-source install s
   assert.equal(agents, managedBlock(1), 'created guide must be exactly the pack managed section');
   assertManagedGuide(agents, managedBlockOf(packGuide(1)), 'cache install guide');
   assertReceipts(path.join(box.project, '.opencode', 'skills'), SKILL_IDS);
+});
+
+// The shipped template, populated through the bundled source (no Git, no
+// network), must give the stock shell a fixed command that carries both paths
+// as data, and keep the JSON path for argv-style tools. Project and home paths
+// hold spaces, an apostrophe, `$&`, and a literal `$HOME`/backtick (all legal
+// POSIX and Windows filename characters), so any shell-syntax or replacement-
+// pattern leakage would show up as a wrong path or a failed install.
+fixtureTest('the shipped bootstrap template renders a safe shell command and a JSON path that both install from cache', () => {
+  const box = createSandbox("bootstrap shell $& quote's `$HOME`");
+
+  const bootstrap = runInstaller(['--mode', 'legacy-bootstrap'], { cwd: box.root, env: box.env });
+  assertInstallerSuccess(bootstrap, 'bundled bootstrap');
+
+  const dest = bootstrapDest(box);
+  const launcherPath = path.join(dest, 'install.mjs');
+  assert.ok(existsSync(launcherPath), 'bundled bootstrap must ship the launcher');
+  // Normalize CRLF (e.g. a Windows checkout) before inspecting the Markdown.
+  const skillText = readFileSync(path.join(dest, 'SKILL.md'), 'utf8').replace(/\r\n/gu, '\n');
+  assert.ok(!skillText.includes('{{INSTALLER'), 'rendered bootstrap must not leave template tokens');
+
+  // Primary route: exactly one fenced sh block holding the fixed command.
+  const shBlocks = [...skillText.matchAll(/```sh\n([\s\S]*?)\n```/gu)];
+  assert.equal(shBlocks.length, 1, 'rendered bootstrap must contain exactly one fenced sh block');
+  const command = shBlocks[0][1];
+  const base64Path = Buffer.from(launcherPath, 'utf8').toString('base64');
+  const expectedCommand = `node -e "const launcher=Buffer.from(process.argv[1],'base64').toString('utf8'); process.argv.push('--project',process.cwd()); import(require('node:url').pathToFileURL(launcher).href)" -- ${base64Path} --mode local --source cache`;
+  assert.equal(command, expectedCommand, 'the sh block must hold the exact generated command');
+  assert.equal(command.split('\n').length, 1, 'the generated shell command must be a single line');
+  assert.ok(!command.includes(launcherPath), 'the launcher path must not be embedded literally in the command');
+  assert.ok(!command.includes(box.root), 'no sandbox or project path may be embedded in the command');
+  assert.equal(base64Path.replace(/[A-Za-z0-9+/=]/gu, ''), '', 'base64 data must contain only shell-neutral characters');
+  assert.match(skillText, /argument to `online`/u, 'template must keep the online opt-in instruction');
+  assert.match(skillText, /--mode bootstrap/u, 'template must keep the recovery instructions');
+
+  // Secondary route: one fenced json block holding exactly the absolute path.
+  const jsonBlocks = [...skillText.matchAll(/```json\n([\s\S]*?)\n```/gu)];
+  assert.equal(jsonBlocks.length, 1, 'rendered bootstrap must contain exactly one fenced json block');
+  const decoded = JSON.parse(jsonBlocks[0][1]);
+  assert.equal(typeof decoded, 'string', 'the json block must hold one JSON string');
+  assert.equal(decoded, launcherPath, 'the JSON string must be the exact absolute launcher path');
+  assert.ok(path.isAbsolute(decoded), 'the launcher path must be absolute');
+
+  // Shell route: run the exact generated command with the shell's working
+  // directory set to a fresh project directory (the `workdir` step). The cache
+  // route never reads the Git deadline, so an invalid setting is included.
+  const shellEnv = {
+    ...box.env,
+    HYPERFRAMES_GIT_TIMEOUT_MS: 'not-a-timeout',
+    PATH: `${path.dirname(process.execPath)}${path.delimiter}${box.env.PATH ?? ''}`,
+  };
+  const isWindows = process.platform === 'win32';
+  const shells = isWindows
+    ? [[process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], { windowsVerbatimArguments: true }]]
+    : [
+      ['/bin/sh', ['-c', command]],
+      ...(existsSync('/bin/bash') ? [['/bin/bash', ['-c', command]]] : []),
+      ...(existsSync('/bin/zsh') ? [['/bin/zsh', ['-c', command]]] : []),
+    ];
+  assert.ok(shells.length > 0, 'at least one shell must be available to run the generated command');
+  for (const [shell, shellArgs, spawnOptions = {}] of shells) {
+    const shellName = path.basename(shell).replace(/\.exe$/iu, '');
+    const project = path.join(box.root, `project-${shellName}`);
+    mkdirSync(project);
+    const res = spawnSync(shell, shellArgs, {
+      cwd: project, env: shellEnv, encoding: 'utf8', timeout: 60_000, ...spawnOptions,
+    });
+    assertInstallerSuccess(res, `generated shell command under ${shellName}`);
+    assert.match(res.stdout, /Installed or refreshed 8 skill\(s\)/u, `${shellName}: generated command must report eight skills`);
+    assertShippedCacheInstall(project, `generated shell command under ${shellName}`);
+  }
+
+  // Argv route: decode the JSON string and pass executable and argv directly.
+  const argvProject = path.join(box.root, 'project-argv');
+  mkdirSync(argvProject);
+  const argvInstall = spawnSync(
+    process.execPath,
+    [decoded, '--mode', 'local', '--source', 'cache', '--project', argvProject],
+    { cwd: box.root, env: shellEnv, encoding: 'utf8', timeout: 60_000 },
+  );
+  assertInstallerSuccess(argvInstall, 'argv cache install via rendered JSON path');
+  assert.match(argvInstall.stdout, /Installed or refreshed 8 skill\(s\)/u, 'argv cache install must report eight skills');
+  assertShippedCacheInstall(argvProject, 'argv cache install via rendered JSON path');
+});
+
+// A legacy fixture template (raw {{INSTALLER_PATH}}) renders exactly for a
+// compatible destination, but must refuse a path it cannot safely embed in a
+// shell command instead of publishing a broken command line.
+fixtureTest('a legacy bootstrap template under a path it cannot safely embed is refused without publishing a launcher', () => {
+  const box = createSandbox("legacy-refuse $& quote's");
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  const dest = bootstrapDest(box);
+
+  const res = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  assertInstallerFailure(res, /Legacy bootstrap template cannot safely represent this launcher path/u, 'legacy exotic-path refusal');
+  assert.match(res.stderr ?? '', /Use the bundled installer or a newer source/u, 'refusal must say what to use instead');
+  assert.ok(!existsSync(dest), 'a refused legacy render must not publish the launcher skill');
+  assert.ok(
+    !existsSync(path.join(box.home, 'Desktop', 'Hyperframes Video', 'Global-dir-test', '.opencode')),
+    'a refused legacy render must not create bootstrap directories',
+  );
+});
+
+// HYPERFRAMES_GIT_TIMEOUT_MS applies only to the Git clone on the online or
+// --repo source path. Unset means the 180000 ms default; the accepted range is
+// the ASCII decimal integer range [1, 2147483647].
+fixtureTest('the Git timeout accepts the default and the maximum against a local fixture clone', () => {
+  const defaultBox = createSandbox('git-timeout-default');
+  const defaultRepo = path.join(defaultBox.root, 'repo');
+  createFixtureRepo(defaultRepo, defaultBox.env);
+  const unset = runInstaller(['--mode', 'local', '--repo', defaultRepo, '--project', defaultBox.project], {
+    cwd: defaultBox.root, env: defaultBox.env,
+  });
+  assertInstallerSuccess(unset, 'default Git timeout (unset)');
+  assert.match(unset.stdout, /Installed or refreshed 8 skill\(s\)/u, 'default timeout install must report eight skills');
+
+  const maxBox = createSandbox('git-timeout-max');
+  const maxRepo = path.join(maxBox.root, 'repo');
+  createFixtureRepo(maxRepo, maxBox.env);
+  const max = runInstaller(['--mode', 'local', '--repo', maxRepo, '--project', maxBox.project], {
+    cwd: maxBox.root, env: { ...maxBox.env, HYPERFRAMES_GIT_TIMEOUT_MS: '2147483647' },
+  });
+  assertInstallerSuccess(max, 'maximum Git timeout');
+  assert.match(max.stdout, /Installed or refreshed 8 skill\(s\)/u, 'maximum timeout install must report eight skills');
+});
+
+const INVALID_GIT_TIMEOUTS = [
+  '', ' ', ' 180000', '180000 ', '\t180000', '-1', '+1', '0', '000', 'NaN',
+  '1.5', '1e3', '0x10', '1,000', '2147483648', '99999999999999999999', 'Infinity',
+];
+
+fixtureTest('invalid HYPERFRAMES_GIT_TIMEOUT_MS values are refused before any clone or staging', () => {
+  const box = createSandbox('git-timeout-invalid');
+  const repo = path.join(box.root, 'repo');
+  createFixtureRepo(repo, box.env);
+  seedProject(box.project);
+  const before = snapshotTree(box.project);
+  const rangeMessage = /HYPERFRAMES_GIT_TIMEOUT_MS must be an integer from 1 to 2147483647 \(milliseconds\); got /u;
+
+  for (const value of INVALID_GIT_TIMEOUTS) {
+    const res = runInstaller(['--mode', 'local', '--repo', repo, '--project', box.project], {
+      cwd: box.root, env: { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: value },
+    });
+    assertInstallerFailure(res, rangeMessage, `invalid Git timeout ${JSON.stringify(value)}`);
+    assert.deepEqual(
+      readdirSync(box.tmp).filter((name) => name.startsWith('hyperframes-install-')), [],
+      `invalid Git timeout ${JSON.stringify(value)} must not create a temporary clone root`,
+    );
+    assert.deepEqual(
+      snapshotTree(box.project), before,
+      `invalid Git timeout ${JSON.stringify(value)} must leave the project untouched`,
+    );
+  }
+});
+
+// `1` is accepted. A clone of an existing non-Git directory cannot succeed, so
+// the run must end in an ordinary Git clone failure or timeout — never in the
+// validation error — without depending on a real clone winning a 1 ms race.
+fixtureTest('a one-millisecond Git timeout passes validation and reaches the Git stage', () => {
+  const box = createSandbox('git-timeout-one');
+  const notARepo = path.join(box.root, 'not-a-repo');
+  mkdirSync(notARepo);
+  const res = runInstaller(['--mode', 'local', '--repo', notARepo, '--project', box.project], {
+    cwd: box.root, env: { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: '1' },
+  });
+  assert.ok(!res.error, `one-millisecond Git timeout: installer did not run to completion\n${diagnostics(res)}`);
+  assert.notEqual(res.status, 0, `a non-Git --repo cannot clone, so the run must fail downstream\n${diagnostics(res)}`);
+  const output = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+  assert.doesNotMatch(output, /HYPERFRAMES_GIT_TIMEOUT_MS must be/u, 'a valid 1 ms value must not be refused by validation');
+  assert.match(output, /Git clone failed|Git clone timed out/u, 'the run must continue to the Git clone stage');
+  assert.ok(!existsSync(path.join(box.project, '.opencode')), 'a failed clone must stage nothing in the project');
+});
+
+fixtureTest('bundled installs ignore an invalid Git timeout environment value', () => {
+  const box = createSandbox('git-timeout-bundled');
+  const pkg = path.join(box.root, 'pkg');
+  mkdirSync(path.join(pkg, 'pack', 'skills'), { recursive: true });
+  writeFileSync(path.join(pkg, 'install.mjs'), readFileSync(INSTALLER));
+  writeFileSync(path.join(pkg, 'pack', 'AGENTS.md'), packGuide(1));
+  for (const id of SKILL_IDS) {
+    const dir = path.join(pkg, 'pack', 'skills', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'SKILL.md'), skillMarkdown(id, 1));
+  }
+  const res = runInstaller(['--mode', 'local', '--project', box.project], {
+    cwd: box.root, env: { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: 'not-a-timeout' }, script: path.join(pkg, 'install.mjs'),
+  });
+  assertInstallerSuccess(res, 'bundled install with an invalid Git timeout');
+  assert.match(res.stdout, /Installed or refreshed 8 skill\(s\)/u, 'bundled install must report eight skills');
+  assertReceipts(path.join(box.project, '.opencode', 'skills'), SKILL_IDS);
+  assertManagedGuide(readFileSync(path.join(box.project, 'AGENTS.md'), 'utf8'), managedBlock(1), 'bundled install with an invalid Git timeout');
 });
 
 // Deadline hierarchy for the overlap handshake. Every value is an explicit
@@ -841,7 +1052,7 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
   const competingEnv = { ...box.env, HYPERFRAMES_GIT_TIMEOUT_MS: String(OVERLAP_GIT_DEADLINE_MS) };
 
   // Revision 1 is the only generation in the live cache to start with.
-  const boot1 = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: competingEnv });
+  const boot1 = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], { cwd: box.root, env: competingEnv });
   assertInstallerSuccess(boot1, 'revision-1 bootstrap');
   assertBootstrapCacheGeneration(box, 1, 'revision-1 bootstrap');
 
@@ -888,7 +1099,7 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
     // failing run this message also carries both sides' output: a refresh
     // that succeeded concurrently (race observed) and whatever mixed bytes
     // the reader produced.
-    const refresh = runInstaller(['--mode', 'bootstrap', '--repo', repo], {
+    const refresh = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], {
       cwd: box.root, env: competingEnv, timeout: OVERLAP_COMPETING_DEADLINE_MS,
     });
     assert.notEqual(
@@ -917,7 +1128,7 @@ fixtureTest('an overlapping cache install and bootstrap refresh use one coherent
     // the project stage: the reader released the bootstrap lock when it
     // finished the snapshot, and the project lock it now holds is a
     // different directory.
-    const publish = runInstaller(['--mode', 'bootstrap', '--repo', repo], {
+    const publish = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], {
       cwd: box.root, env: competingEnv, timeout: OVERLAP_COMPETING_DEADLINE_MS,
     });
     assertInstallerSuccess(publish, 'revision-2 publish while the reader is stage-paused');
@@ -992,7 +1203,7 @@ fixtureTest('a corrupt cache is refused without touching the project', () => {
   createFixtureRepo(repo, box.env);
   seedProject(box.project);
 
-  const bootstrap = runInstaller(['--mode', 'bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
+  const bootstrap = runInstaller(['--mode', 'legacy-bootstrap', '--repo', repo], { cwd: box.root, env: box.env });
   assertInstallerSuccess(bootstrap, 'bootstrap for corrupt-cache test');
 
   // Corrupt the sandbox's own cached pack; no real cache is involved.

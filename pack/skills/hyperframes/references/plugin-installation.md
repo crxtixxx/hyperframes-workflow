@@ -20,8 +20,10 @@ launcher.
 
 ## Standalone skill installs
 
-Without a plugin manifest, the launcher runs the newest compatible published CLI. To select a
-release, put `--cli-version latest` or `--cli-version <exact-version>` before the command.
+Without a plugin manifest, this pack's launcher runs the release the pack is tested against and
+pins by default (`hyperframes@0.9.72`, advanced by the pack installer — see [The SuperReels
+pack](#the-superreels-pack) below). To select a different release, put
+`--cli-version latest` or `--cli-version <exact-version>` before the command.
 Take an exact version from the person, from the version an upgrade moves the pins to, or from
 `--cli-version latest --version`. Never take it from the project's own files: a `package.json`
 pin does not choose the CLI unless the person asks for that release. The launcher refuses a release older than its floor (currently 0.9.68), the oldest one with
@@ -30,7 +32,23 @@ Use the launcher from the loaded skill installation for commands shown in CLI ou
 For example, run `node "<SKILLS>/hyperframes/scripts/plugin-cli.mjs" --cli-version latest --version`
 to read the current release. If the installed launcher lacks this option, ask the person to update
 their skills. The person installs and
-updates standalone skills with `npx hyperframes skills update`.
+updates true upstream standalone skills with `npx hyperframes skills update`.
+
+## The SuperReels pack
+
+When these skills were installed by the SuperReels pack installer — each skill tree carries a
+`.hyperframes-install.json` receipt — they are a receipt-managed fork, neither a plain standalone
+install nor an agent-plugin bundle. Treat updates as pack-owned: rerun the pack installer, which
+replaces the fork's skill trees and advances the CLI release the pack is pinned to. Do not run
+`npx hyperframes skills update`, `skills check`, or `npx skills add` to replace or update these
+copies; the official updater would swap a fork tree for an upstream release. Read the bundled
+sibling at `<SKILLS>/<name>/SKILL.md` rather than a global npm copy.
+
+Run every command through the bundled launcher above, from the person's project. The launcher
+selects the pack's pinned release by default; pass `--cli-version latest` (or an exact newer
+release) only when the person asks to leave the pinned release. The receipt under each skill is a
+local integrity and ownership check; it does not authenticate the publisher or bind the pack to a
+user.
 
 ## Plugin installs
 
