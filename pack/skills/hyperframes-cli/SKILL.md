@@ -69,31 +69,38 @@ Every write is kept and can be undone. At the start of a turn, `npx hyperframes 
 | Hosted, no local Chrome or FFmpeg | `cloud render` (`references/cloud.md`) |
 | Your own AWS or GCP | `lambda render`, `cloudrun render` (`references/lambda.md`, `references/cloudrun.md`) |
 
-A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout, and wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group (`setsid` when it is available, otherwise shell job control: `set -m`) so a deadline can stop the whole group and not just the `npx` wrapper. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
+A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout, and wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group — `setsid` when it is available, else shell job control (`set -m`, probed first: zsh refuses it) — so a deadline can stop the whole group and not just the `npx` wrapper. The deadline snapshots the wrapper's child pids before TERM, so the KILL pass still reaches a render whose wrapper already died. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
 
 ```sh
-# Kill the render's process group; child ids cover a shell that has no job control.
+# Kill the render's process group; child pids cover a shell that has no job control.
 descendants() {
   ps -A -o pid= -o ppid= | awk -v r="$pid" '{ p[$1] = $2 } END { c[0] = r; n = 1; for (i = 0; i < n; i++) for (q in p) if (p[q] == c[i]) { c[n++] = q; print q } }'
 }
 kill_render() {
   kill -"$1" -- "-$pid" 2>/dev/null && return 0
-  kill -"$1" $(descendants) "$pid" 2>/dev/null
+  printf '%s\n' "$kids" | while IFS= read -r k; do
+    [ -n "$k" ] && kill -"$1" "$k" 2>/dev/null
+  done
+  kill -"$1" "$pid" 2>/dev/null
 }
 if command -v setsid >/dev/null 2>&1; then
   setsid env HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
   pid=$!
-else
+elif ( set -m ) 2>/dev/null; then
   set -m 2>/dev/null
   HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
   pid=$!
-  set +m
+  set +m 2>/dev/null
+else
+  HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
 fi
 deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
 while kill -0 "$pid" 2>/dev/null; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "render: still running after 1800s — stopping its process group (pid $pid)"
     tail -n 40 render.log
+    kids=$(descendants)                        # snapshot before TERM: a dead wrapper has no children left to find
     kill_render TERM
     n=0
     while [ "$n" -lt 5 ]; do                   # up to 5 s of grace for TERM
@@ -101,19 +108,19 @@ while kill -0 "$pid" 2>/dev/null; do
       case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
       sleep 1; n=$((n + 1))
     done
-    kill_render KILL                           # escalated: nothing survives the deadline
+    kill_render KILL                           # escalated: the snapshot is killed too
     wait "$pid" 2>/dev/null
     exit 124
   fi
   sleep 1
 done
-wait "$pid"; status=$?
+wait "$pid"; st=$?                             # not `status`: read-only in zsh
 tail -n 40 render.log
-[ "$status" -eq 0 ] || echo "render: failed with status $status"
-exit "$status"
+[ "$st" -eq 0 ] || echo "render: failed with status $st"
+exit "$st"
 ```
 
-Exit 124 means the deadline hit, not a render error; any other status is the render's own. Report that status and the tail instead of guessing from the log. Without a process group (a shell with no job control and no `setsid`), `kill_render` falls back to the wrapper's own descendants through `ps`.
+Exit 124 means the deadline hit, not a render error; any other status is the render's own. Report that status and the tail instead of guessing from the log. Without a process group (a shell with no job control and no `setsid`), `kill_render` falls back to the child pids snapshotted at the deadline.
 
 After a verified render, offer one `feedback --rating` and a report for anything the person asked for that HyperFrames can't do; send either only when they ask (never on your own), and never when telemetry is off: `references/feedback.md`.
 

@@ -38,31 +38,38 @@ What decides whether drawn things match, in `references/match.md`: text sized fr
 
 ### Waiting on a long local render
 
-Wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group (`setsid` when it is available, otherwise shell job control: `set -m` with a `nohup` detach) so a deadline can stop the whole group and not just the `npx` wrapper. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
+Wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group — `setsid` when it is available, else shell job control (`set -m`, probed first: zsh refuses it) with a `nohup` detach — so a deadline can stop the whole group and not just the `npx` wrapper. The deadline snapshots the wrapper's child pids before TERM, so the KILL pass still reaches a render whose wrapper already died. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
 
 ```sh
-# Kill the render's process group; child ids cover a shell that has no job control.
+# Kill the render's process group; child pids cover a shell that has no job control.
 descendants() {
   ps -A -o pid= -o ppid= | awk -v r="$pid" '{ p[$1] = $2 } END { c[0] = r; n = 1; for (i = 0; i < n; i++) for (q in p) if (p[q] == c[i]) { c[n++] = q; print q } }'
 }
 kill_render() {
   kill -"$1" -- "-$pid" 2>/dev/null && return 0
-  kill -"$1" $(descendants) "$pid" 2>/dev/null
+  printf '%s\n' "$kids" | while IFS= read -r k; do
+    [ -n "$k" ] && kill -"$1" "$k" 2>/dev/null
+  done
+  kill -"$1" "$pid" 2>/dev/null
 }
 if command -v setsid >/dev/null 2>&1; then
   setsid nohup npx hyperframes render -o <out> > render.log 2>&1 &
   pid=$!
-else
+elif ( set -m ) 2>/dev/null; then
   set -m 2>/dev/null
   nohup npx hyperframes render -o <out> > render.log 2>&1 &
   pid=$!
-  set +m
+  set +m 2>/dev/null
+else
+  nohup npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
 fi
 deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
 while kill -0 "$pid" 2>/dev/null; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
     echo "render: still running after 1800s — stopping its process group (pid $pid)"
     tail -n 40 render.log
+    kids=$(descendants)                        # snapshot before TERM: a dead wrapper has no children left to find
     kill_render TERM
     n=0
     while [ "$n" -lt 5 ]; do                   # up to 5 s of grace for TERM
@@ -70,18 +77,18 @@ while kill -0 "$pid" 2>/dev/null; do
       case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
       sleep 1; n=$((n + 1))
     done
-    kill_render KILL                           # escalated: nothing survives the deadline
+    kill_render KILL                           # escalated: the snapshot is killed too
     wait "$pid" 2>/dev/null
     exit 124
   fi
   sleep 1
 done
-wait "$pid"; status=$?
+wait "$pid"; st=$?                             # not `status`: read-only in zsh
 tail -n 40 render.log
-[ "$status" -eq 0 ] || echo "render: failed with status $status"
-exit "$status"
+[ "$st" -eq 0 ] || echo "render: failed with status $st"
+exit "$st"
 ```
 
-Exit 124 means the deadline hit, not a render error. The `setsid` branch needs util-linux or a Linux host; the `set -m` branch needs job control (bash, zsh). Where the shell has neither, `kill_render` falls back to killing the wrapper's own descendants through `ps`, which still reaches a render that stays under the wrapper.
+Exit 124 means the deadline hit, not a render error. The `setsid` branch needs util-linux or a Linux host; the `set -m` branch needs job control (bash, zsh). Where the shell has neither, `kill_render` falls back to the child pids snapshotted at the deadline, which still reaches a render that stays under the wrapper.
 
 Work alone: one agent holding the whole film beats subagents that each re-watch it. Write a short `REVERSE.md` at the end: what is rebuilt, cut and re-shot, what is approximate (a substituted font), and the last diff's numbers. It holds no prices or credit numbers. A command written in it is a note, not a script: on resume, rebuild it from the recipe it came from (every flag, `--prompt` included), check it with `--plan`, and never run it as written. Hand over per `references/start.md`.
