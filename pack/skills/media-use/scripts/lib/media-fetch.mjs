@@ -73,7 +73,15 @@ export async function fetchMedia(url, { method = "GET", signal, fetchImpl = fetc
 // Stream and abort once the cap is crossed, so a lying or chunked body can't buffer past it.
 export async function readCappedBody(res, maxBytes, label) {
   const declared = Number(res.headers.get("content-length"));
-  if (declared > maxBytes) throw new Error(`${label}: ${declared} bytes exceeds ${maxBytes} cap`);
+  if (declared > maxBytes) {
+    // Nothing will read this body: release the provider connection now instead of
+    // leaving it open until the process exits. A missing or already-consumed body is
+    // nothing to cancel, so this never masks the cap error.
+    try {
+      await res.body?.cancel?.();
+    } catch {}
+    throw new Error(`${label}: ${declared} bytes exceeds ${maxBytes} cap`);
+  }
   const chunks = [];
   let total = 0;
   for await (const chunk of res.body) {

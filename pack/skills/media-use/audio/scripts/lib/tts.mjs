@@ -444,10 +444,21 @@ export async function synthesizeHeygen(
   // One wording per stage, and one check for "the deadline ended this attempt"
   // (a stalled socket surfaces as AbortError/TimeoutError, and the signal itself
   // records whether the deadline fired). Neither path retries.
-  const timedOut = () => ({
+  const timedOut = (stage) => ({
     ok: false,
     words: null,
-    error: `heygen tts: request timed out after ${timeoutMs / 1000}s`,
+    error:
+      stage === "media"
+        ? `heygen tts: media download timed out after ${timeoutMs / 1000}s`
+        : `heygen tts: request timed out after ${timeoutMs / 1000}s`,
+  });
+  // A media failure that is neither a deadline nor the cap (blocked host, redirect
+  // loop, network error) still names its stage, so the agent isn't left with a bare
+  // transport string.
+  const mediaFailed = (error) => ({
+    ok: false,
+    words: null,
+    error: `heygen tts: media download failed: ${String(error?.message ?? error)}`,
   });
   const isTimeout = (error) =>
     Boolean(
@@ -468,7 +479,7 @@ export async function synthesizeHeygen(
         signal: deadline,
       });
     } catch (error) {
-      if (isTimeout(error)) return timedOut();
+      if (isTimeout(error)) return timedOut("request");
       throw error;
     }
     const inner = payload.data ?? payload;
@@ -479,8 +490,8 @@ export async function synthesizeHeygen(
     try {
       res = await fetchMedia(inner.audio_url, { fetchImpl, signal: deadline });
     } catch (error) {
-      if (isTimeout(error)) return timedOut();
-      throw error;
+      if (isTimeout(error)) return timedOut("media");
+      return mediaFailed(error);
     }
     if (!res.ok) {
       return { ok: false, words: null, error: `audio_url fetch failed: HTTP ${res.status}` };
@@ -491,10 +502,10 @@ export async function synthesizeHeygen(
     try {
       bytes = await readCappedBody(res, maxBytes, "heygen tts: media");
     } catch (error) {
-      if (isTimeout(error)) return timedOut();
+      if (isTimeout(error)) return timedOut("media");
       if (String(error?.message ?? "").includes(" exceeds "))
         return { ok: false, words: null, error: `heygen tts: media exceeds ${maxBytes} bytes` };
-      throw error;
+      return mediaFailed(error);
     }
     // .wav output → transcode to 44.1k mono; .mp3 → raw bytes (no ffmpeg). The
     // engine always asks for .wav; the standalone heygen-tts CLI may ask for .mp3.

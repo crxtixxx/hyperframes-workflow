@@ -540,16 +540,16 @@ export async function heygenJSON(path, { method = "GET", headers = {}, body, sig
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
+  const timeoutMessage = `HeyGen ${method} ${path} timed out after ${timeoutMs / 1000}s`;
+  const isTimeout = (error) =>
+    error?.name === "AbortError" ||
+    error?.name === "TimeoutError" ||
+    deadline.reason?.name === "TimeoutError";
   let res;
   try {
     res = await fetch(`${heygenBase()}${path}`, opts);
   } catch (error) {
-    if (
-      error?.name === "AbortError" ||
-      error?.name === "TimeoutError" ||
-      deadline.reason?.name === "TimeoutError"
-    )
-      throw new Error(`HeyGen ${method} ${path} timed out after ${timeoutMs / 1000}s`);
+    if (isTimeout(error)) throw new Error(timeoutMessage);
     throw error;
   }
   if (!res.ok) {
@@ -557,8 +557,16 @@ export async function heygenJSON(path, { method = "GET", headers = {}, body, sig
     const message = `HeyGen ${method} ${path} → HTTP ${res.status}${detail ? `\n${detail.slice(0, 300)}` : ""}`;
     throw Object.assign(new Error(message), { status: res.status, body: detail });
   }
-  // A DELETE may answer 204 with no body.
-  const text = await res.text();
+  // A DELETE may answer 204 with no body. The body read sits under the same deadline:
+  // a stall after the headers throws undici's raw TimeoutError, which must reach the
+  // caller as the same classified timeout, not an unlabelled transport error.
+  let text;
+  try {
+    text = await res.text();
+  } catch (error) {
+    if (isTimeout(error)) throw new Error(timeoutMessage);
+    throw error;
+  }
   return text ? JSON.parse(text) : {};
 }
 

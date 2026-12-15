@@ -150,6 +150,7 @@ node <SKILL_DIR>/audio/scripts/heygen-tts.mjs --list   # public starfish voices
 - **Words:** `--words <path>` writes the flat `[{id,text,start,end}]` shape below, drop-in for the captions pipeline. HeyGen's `<start>`/`<end>` boundary sentinels are filtered out and ids are re-contiguous.
 - **Non-English:** `--lang <code>` (anything but `en`) is sent as the request `language`.
 - **Project:** `--project <existing dir>` (default: the current directory) selects the project whose `.hyperframes/credit-limit.json` cap and `.env` apply — e.g. `node <SKILL_DIR>/audio/scripts/heygen-tts.mjs script.txt -o narration.wav --project ../my-film`; relative text input and output paths stay caller-relative ([Budgets](#budgets-and-the-selected-project)).
+- **Bounds:** remote HeyGen narration — both `heygen-tts.mjs` and `audio.mjs --only tts` on the HeyGen route — has a 120 s deadline and a 64 MiB response cap. Override with `HYPERFRAMES_TTS_TIMEOUT_MS` (100–600000 ms) and `HYPERFRAMES_TTS_MAX_BYTES` (1–268435456 bytes). There is no automatic retry, and a failure names the stage that failed (`request` vs `media`) instead of a bare transport string. The cap covers narration audio only — not music or SFX downloads, which are outside this route.
 
 ## Cloned voices — `scripts/heygen-voice.mjs`
 

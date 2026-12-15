@@ -11,8 +11,13 @@
 //     silent hang and never a second request.
 //   * `synthesizeHeygen` keeps `{ ok, words, error }` and reports stages
 //     distinctly: `heygen tts: request timed out after <N>s` for a stalled JSON
-//     exchange, `heygen tts: media exceeds <N> bytes` for a declared or streamed
-//     body past the cap. Nothing is resubmitted.
+//     exchange, `heygen tts: media download timed out after <N>s` for a stalled
+//     download, `heygen tts: media download failed: <reason>` for a blocked host,
+//     redirect loop or transport error, and `heygen tts: media exceeds <N> bytes`
+//     for a declared or streamed body past the cap. Nothing is resubmitted, and a
+//     refused oversized body is cancelled rather than left open.
+//   * The shared limits read the environment at call time: blanks and non-numbers
+//     fall back to the defaults, numbers clamp into range.
 //   * `recordInPlace` dedupe identity includes `type` and normalized provenance,
 //     so replacing audio with another provider appends a new record while an
 //     identical record still no-ops.
@@ -30,6 +35,7 @@ import { after, test } from 'node:test';
 import { heygenJSON } from '../pack/skills/media-use/audio/scripts/lib/heygen.mjs';
 import { synthesizeHeygen } from '../pack/skills/media-use/audio/scripts/lib/tts.mjs';
 import { readManifest, recordInPlace } from '../pack/skills/media-use/scripts/lib/manifest.mjs';
+import { ttsMaxBytes, ttsTimeoutMs } from '../pack/skills/media-use/scripts/lib/remote-limits.mjs';
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -103,6 +109,66 @@ function mediaResponse({ declared, body } = {}) {
   return { ok: true, status: 200, headers, body: body ?? null };
 }
 
+// Set one env var, run fn synchronously, then restore it (including "was unset").
+function withVar(name, raw, fn) {
+  const had = Object.prototype.hasOwnProperty.call(process.env, name);
+  const saved = process.env[name];
+  if (raw === undefined) delete process.env[name];
+  else process.env[name] = raw;
+  try {
+    return fn();
+  } finally {
+    if (had) process.env[name] = saved;
+    else delete process.env[name];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Limits
+// ---------------------------------------------------------------------------
+
+test('limits: env overrides fall back on blanks/non-numbers and clamp the rest', () => {
+  const timeoutCases = [
+    [undefined, 120000],
+    ['', 120000],
+    ['   ', 120000],
+    ['abc', 120000],
+    ['0', 100],
+    ['-5', 100],
+    ['50', 100],
+    ['100', 100],
+    ['5000', 5000],
+    ['250.9', 250],
+    ['600000', 600000],
+    ['600001', 600000],
+    ['1e12', 600000],
+  ];
+  for (const [raw, expected] of timeoutCases) {
+    withVar('HYPERFRAMES_TTS_TIMEOUT_MS', raw, () => {
+      assert.equal(ttsTimeoutMs(), expected, `HYPERFRAMES_TTS_TIMEOUT_MS=${String(raw)}`);
+    });
+  }
+
+  const byteCases = [
+    [undefined, 67108864],
+    ['', 67108864],
+    ['abc', 67108864],
+    ['0', 1],
+    ['-5', 1],
+    ['1', 1],
+    ['64', 64],
+    ['268435456', 268435456],
+    ['268435457', 268435456],
+    ['1e12', 268435456],
+    ['250.9', 250],
+  ];
+  for (const [raw, expected] of byteCases) {
+    withVar('HYPERFRAMES_TTS_MAX_BYTES', raw, () => {
+      assert.equal(ttsMaxBytes(), expected, `HYPERFRAMES_TTS_MAX_BYTES=${String(raw)}`);
+    });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Deadline
 // ---------------------------------------------------------------------------
@@ -164,10 +230,17 @@ async function cappedRun(project, fetchImpl) {
   });
 }
 
-test('bounds: an oversized declared media body fails with the media prefix', async () => {
+test('bounds: an oversized declared media body is cancelled and fails with the media prefix', async () => {
   const project = makeProject('cap-declared');
   await withEnv({ HYPERFRAMES_TTS_MAX_BYTES: '64' }, async () => {
-    const result = await cappedRun(project, async () => mediaResponse({ declared: 999999 }));
+    let cancels = 0;
+    const body = {
+      cancel() {
+        cancels += 1;
+        return Promise.resolve();
+      },
+    };
+    const result = await cappedRun(project, async () => mediaResponse({ declared: 999999, body }));
     assert.equal(result.ok, false, 'a body past the cap is a failure');
     assert.match(
       String(result.error),
@@ -175,6 +248,7 @@ test('bounds: an oversized declared media body fails with the media prefix', asy
       `the declared-size failure must name the cap: ${result.error}`,
     );
     assert.equal(result.words, null);
+    assert.equal(cancels, 1, 'the refused body must be cancelled, not left open until process exit');
   });
 });
 
@@ -210,6 +284,148 @@ test('bounds: a body under the cap still succeeds (control)', async () => {
       }),
     );
     assert.equal(result.ok, true, `a small body must still synthesize: ${result.error ?? ''}`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Media download stage
+// ---------------------------------------------------------------------------
+
+test('bounds: a stalled media download has its own timeout wording, once', async () => {
+  const project = makeProject('stalled-media');
+  await withEnv({ HYPERFRAMES_TTS_TIMEOUT_MS: '100' }, async () => {
+    let calls = 0;
+    const started = Date.now();
+    const result = await synthesize(project, {
+      heygenJSON: async () => ({ data: { audio_url: 'https://example.invalid/a.mp3' } }),
+      fetch: stalledFetch(() => {
+        calls += 1;
+      }),
+    });
+    const ms = Date.now() - started;
+    assert.equal(result.ok, false, 'a stalled download is a failure, not a success');
+    assert.match(
+      String(result.error),
+      /^heygen tts: media download timed out after [\d.]+s/u,
+      `the download stage has its own wording: ${result.error}`,
+    );
+    assert.equal(calls, 1, 'the download is attempted once — a timeout is never resubmitted');
+    assert.ok(ms < 3000, `the download deadline must fire promptly, took ${ms}ms`);
+  });
+});
+
+test('bounds: the media download follows a public redirect, then succeeds', async () => {
+  const project = makeProject('media-redirect');
+  const calls = [];
+  const result = await synthesize(project, {
+    heygenJSON: async () => ({ data: { audio_url: 'https://example.invalid/a.mp3' } }),
+    fetch: async (url) => {
+      calls.push(String(url));
+      if (calls.length === 1)
+        return {
+          ok: false,
+          status: 302,
+          headers: new Headers({ location: 'https://example.invalid/final.mp3' }),
+          body: null,
+        };
+      return mediaResponse({
+        declared: 12,
+        body: (async function* () {
+          yield Buffer.alloc(12);
+        })(),
+      });
+    },
+    transcodeToWav: () => true,
+  });
+  assert.equal(result.ok, true, `a public redirect hop is allowed: ${result.error ?? ''}`);
+  assert.deepEqual(calls, [
+    'https://example.invalid/a.mp3',
+    'https://example.invalid/final.mp3',
+  ]);
+});
+
+test('bounds: media-download failures name the stage instead of escaping bare', async () => {
+  const project = makeProject('media-failures');
+
+  // 1. A redirect loop: fetchMedia refuses after its hop budget.
+  const looped = await synthesize(project, {
+    heygenJSON: async () => ({ data: { audio_url: 'https://example.invalid/a.mp3' } }),
+    fetch: async () => ({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://example.invalid/loop.mp3' }),
+      body: null,
+    }),
+    transcodeToWav: () => true,
+  });
+  assert.equal(looped.ok, false);
+  assert.equal(
+    looped.error,
+    'heygen tts: media download failed: Media download exceeded redirect limit',
+    `a redirect loop keeps the stage prefix: ${looped.error}`,
+  );
+
+  // 2. A non-public destination: the provider suggests a host we refuse to dial.
+  const blocked = await synthesize(project, {
+    heygenJSON: async () => ({ data: { audio_url: 'http://127.0.0.1/a.mp3' } }),
+    fetch: async () => {
+      throw new Error('fetch must not run for a blocked URL');
+    },
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(
+    blocked.error,
+    'heygen tts: media download failed: Media download blocked: URL is not public HTTP(S)',
+    `a blocked host keeps the stage prefix: ${blocked.error}`,
+  );
+
+  // 3. An abort that did not come from our deadline is still the download stage.
+  const aborted = await synthesize(project, {
+    heygenJSON: async () => ({ data: { audio_url: 'https://example.invalid/a.mp3' } }),
+    fetch: async () => {
+      throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    },
+  });
+  assert.equal(aborted.ok, false);
+  assert.match(
+    String(aborted.error),
+    /^heygen tts: media download timed out after [\d.]+s/u,
+    `an aborted download maps to the media timeout wording: ${aborted.error}`,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// JSON body read
+// ---------------------------------------------------------------------------
+
+test('bounds: a stall while reading the JSON body is classified as a timeout', async () => {
+  await withEnv({ HYPERFRAMES_TTS_TIMEOUT_MS: '100' }, async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      text: async () => {
+        throw Object.assign(new Error('The operation was aborted due to timeout'), {
+          name: 'TimeoutError',
+        });
+      },
+    });
+    try {
+      await assert.rejects(
+        () => heygenJSON('/voices', {}),
+        (error) => {
+          assert.match(
+            String(error?.message),
+            /timed out after [\d.]+s/u,
+            `a body-read stall must be classified: ${error?.message}`,
+          );
+          return true;
+        },
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
   });
 });
 
