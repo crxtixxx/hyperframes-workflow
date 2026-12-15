@@ -42,11 +42,12 @@ from this bundle, and no PostHog project key is included. `resolve` (and the
 other CLI commands) do not go through that helper: they run the separately
 acquired official HyperFrames CLI, which is unchanged and keeps its own
 telemetry, identity and opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
-`DO_NOT_TRACK=1`, `hyperframes telemetry disable`); unlike the bundled helper,
-the official CLI does **not** switch telemetry off for `CI` — it only excludes
-CI installs from canary cohorts, so a CI run still sends unless one of those
-three switches is set. See that tool's documentation for its behavior. A no-op
-helper never waits on or fails from telemetry.
+`DO_NOT_TRACK=1`, `hyperframes telemetry disable`). CI is not one opt-out across
+that tool: its `media-use` engine (`resolve`) does stop on `CI=true`/`CI=1` and
+`NODE_ENV=development` through its own helper, while its `events`/`feedback`
+commands do not — for those, CI only excludes canary cohorts, so a CI run still
+sends unless one of the three explicit switches is set. Use an explicit switch
+when portability matters. A no-op helper never waits on or fails from telemetry.
 
 **Consent in this bundle.** No bundled instruction runs `hyperframes events
 --skill=<id>` or `hyperframes feedback` automatically; both are opt-in and run

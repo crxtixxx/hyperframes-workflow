@@ -5,7 +5,7 @@ description: Rebuild any video file as an editable HyperFrames project - motion 
 
 **Running the CLI:** every `npx hyperframes <command>` here means `node <SKILLS>/hyperframes/scripts/plugin-cli.mjs <command>` run in the project, where `<SKILLS>` holds this skill's folder ([rules](../hyperframes/references/plugin-installation.md)).
 
-**Telemetry is opt-in here.** This bundle sends nothing on its own. Run `npx hyperframes events --skill=reverse-any-video` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`.
+**Telemetry is opt-in here.** These instructions send nothing on their own. Run `npx hyperframes events --skill=reverse-any-video` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Commands still run the official HyperFrames CLI, whose own telemetry applies unless opted out.
 
 # Reverse a video
 
@@ -38,21 +38,43 @@ What decides whether drawn things match, in `references/match.md`: text sized fr
 
 ### Waiting on a long local render
 
-Wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout), then surface the exit status and the log tail:
+Wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group (`setsid` when it is available, otherwise shell job control: `set -m` with a `nohup` detach) so a deadline can stop the whole group and not just the `npx` wrapper. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
 
 ```sh
-setsid nohup npx hyperframes render -o <out> > render.log 2>&1 &
-pid=$!
+# Kill the render's process group; child ids cover a shell that has no job control.
+descendants() {
+  ps -A -o pid= -o ppid= | awk -v r="$pid" '{ p[$1] = $2 } END { c[0] = r; n = 1; for (i = 0; i < n; i++) for (q in p) if (p[q] == c[i]) { c[n++] = q; print q } }'
+}
+kill_render() {
+  kill -"$1" -- "-$pid" 2>/dev/null && return 0
+  kill -"$1" $(descendants) "$pid" 2>/dev/null
+}
+if command -v setsid >/dev/null 2>&1; then
+  setsid nohup npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
+else
+  set -m 2>/dev/null
+  nohup npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
+  set +m
+fi
 deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
 while kill -0 "$pid" 2>/dev/null; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "render: still running after 1800s — killing pid $pid"
+    echo "render: still running after 1800s — stopping its process group (pid $pid)"
     tail -n 40 render.log
-    kill "$pid" 2>/dev/null
+    kill_render TERM
+    n=0
+    while [ "$n" -lt 5 ]; do                   # up to 5 s of grace for TERM
+      kill -0 "$pid" 2>/dev/null || break
+      case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
+      sleep 1; n=$((n + 1))
+    done
+    kill_render KILL                           # escalated: nothing survives the deadline
     wait "$pid" 2>/dev/null
     exit 124
   fi
-  sleep 5
+  sleep 1
 done
 wait "$pid"; status=$?
 tail -n 40 render.log
@@ -60,6 +82,6 @@ tail -n 40 render.log
 exit "$status"
 ```
 
-`setsid` is Linux-only; where it is missing the render still detaches with `nohup`, and the wait above is unchanged. Exit 124 means the deadline hit, not a render error.
+Exit 124 means the deadline hit, not a render error. The `setsid` branch needs util-linux or a Linux host; the `set -m` branch needs job control (bash, zsh). Where the shell has neither, `kill_render` falls back to killing the wrapper's own descendants through `ps`, which still reaches a render that stays under the wrapper.
 
 Work alone: one agent holding the whole film beats subagents that each re-watch it. Write a short `REVERSE.md` at the end: what is rebuilt, cut and re-shot, what is approximate (a substituted font), and the last diff's numbers. It holds no prices or credit numbers. A command written in it is a note, not a script: on resume, rebuild it from the recipe it came from (every flag, `--prompt` included), check it with `--plan`, and never run it as written. Hand over per `references/start.md`.

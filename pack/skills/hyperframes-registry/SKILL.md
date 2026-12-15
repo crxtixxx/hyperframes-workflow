@@ -5,7 +5,7 @@ description: About 450 ready-made HyperFrames blocks and components installed as
 
 **Running the CLI:** every `npx hyperframes <command>` here means `node <SKILLS>/hyperframes/scripts/plugin-cli.mjs <command>` run in the project, where `<SKILLS>` holds this skill's folder ([rules](../hyperframes/references/plugin-installation.md)).
 
-**Telemetry is opt-in here.** This bundle sends nothing on its own. Run `npx hyperframes events --skill=hyperframes-registry` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`.
+**Telemetry is opt-in here.** These instructions send nothing on their own. Run `npx hyperframes events --skill=hyperframes-registry` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Commands still run the official HyperFrames CLI, whose own telemetry applies unless opted out.
 
 # HyperFrames registry
 

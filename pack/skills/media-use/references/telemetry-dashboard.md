@@ -24,11 +24,12 @@ studio** — its shared install id in `~/.hyperframes/config.json` (`anonymousId
 stitched to the HeyGen account (`$identify`, `distinct_id` = email/username) on
 sign-in. Not fully anonymous by design; pseudonymous before sign-in,
 account-linked after. `$ip:null`. Opt-out: `HYPERFRAMES_NO_TELEMETRY=1` /
-`DO_NOT_TRACK=1` / `hyperframes telemetry disable`. A `CI` run is not opted out
-by itself (it is only excluded from canary cohorts), so set one of those three
-in CI too. The bundled local edit helpers are excluded
-from all of this because they send nothing; `resolve` runs the official CLI and
-is covered by that tool's telemetry above.
+`DO_NOT_TRACK=1` / `hyperframes telemetry disable`, which are the portable
+switches. CI splits by surface: the `media-use` engine stops on `CI=true`/`CI=1`
+and `NODE_ENV=development` through its own helper, but `events`/`feedback` do not
+(for them CI only excludes canary cohorts). The bundled local edit helpers are
+excluded from all of this because they send nothing; `resolve` runs the official
+CLI and is covered by that tool's telemetry above.
 
 ## Event catalog (official CLI schema; not emitted by this bundle)
 

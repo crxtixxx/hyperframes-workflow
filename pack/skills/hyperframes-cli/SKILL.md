@@ -5,7 +5,7 @@ description: HyperFrames CLI - scaffold, check frames, edit timelines, preview, 
 
 **Running the CLI:** every `npx hyperframes <command>` here means `node <SKILLS>/hyperframes/scripts/plugin-cli.mjs <command>` run in the project, where `<SKILLS>` holds this skill's folder ([rules](../hyperframes/references/plugin-installation.md)).
 
-**Telemetry is opt-in here.** This bundle sends nothing on its own. Run `npx hyperframes events --skill=hyperframes-cli` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`.
+**Telemetry is opt-in here.** These instructions send nothing on their own. Run `npx hyperframes events --skill=hyperframes-cli` or `npx hyperframes feedback` only when the person explicitly asks; both honour `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1`. Commands still run the official HyperFrames CLI, whose own telemetry applies unless opted out.
 
 # HyperFrames CLI
 
@@ -30,7 +30,7 @@ A `--json` result may carry `_meta.updateNotice`: a newer HyperFrames release is
 
 `captions` is not a command: run `transcribe`, then read ../hyperframes/references/captions.md.
 
-`validate`, `inspect` and `layout` are deprecated aliases of `check`; `events` is skills' own telemetry. Don't run them.
+`validate`, `inspect` and `layout` are deprecated aliases of `check` — don't run those three. `events` is the skills' own telemetry command: run it only under the consent rule above.
 
 ## The loop
 
@@ -69,21 +69,43 @@ Every write is kept and can be undone. At the start of a turn, `npx hyperframes 
 | Hosted, no local Chrome or FFmpeg | `cloud render` (`references/cloud.md`) |
 | Your own AWS or GCP | `lambda render`, `cloudrun render` (`references/lambda.md`, `references/cloudrun.md`) |
 
-A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout (`HYPERFRAMES_RENDER_DETACHED=1`, its own group, output to a log) and wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout), then surface the exit status and the log tail:
+A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout, and wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Start the render in its own process group (`setsid` when it is available, otherwise shell job control: `set -m`) so a deadline can stop the whole group and not just the `npx` wrapper. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout); on timeout it kills the group (TERM, then KILL after a short grace) and prints the log tail:
 
 ```sh
-HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
-pid=$!
+# Kill the render's process group; child ids cover a shell that has no job control.
+descendants() {
+  ps -A -o pid= -o ppid= | awk -v r="$pid" '{ p[$1] = $2 } END { c[0] = r; n = 1; for (i = 0; i < n; i++) for (q in p) if (p[q] == c[i]) { c[n++] = q; print q } }'
+}
+kill_render() {
+  kill -"$1" -- "-$pid" 2>/dev/null && return 0
+  kill -"$1" $(descendants) "$pid" 2>/dev/null
+}
+if command -v setsid >/dev/null 2>&1; then
+  setsid env HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
+else
+  set -m 2>/dev/null
+  HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
+  pid=$!
+  set +m
+fi
 deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
 while kill -0 "$pid" 2>/dev/null; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    echo "render: still running after 1800s — killing pid $pid"
+    echo "render: still running after 1800s — stopping its process group (pid $pid)"
     tail -n 40 render.log
-    kill "$pid" 2>/dev/null
+    kill_render TERM
+    n=0
+    while [ "$n" -lt 5 ]; do                   # up to 5 s of grace for TERM
+      kill -0 "$pid" 2>/dev/null || break
+      case "$(ps -o stat= -p "$pid" 2>/dev/null)" in *Z*) break ;; esac
+      sleep 1; n=$((n + 1))
+    done
+    kill_render KILL                           # escalated: nothing survives the deadline
     wait "$pid" 2>/dev/null
     exit 124
   fi
-  sleep 5
+  sleep 1
 done
 wait "$pid"; status=$?
 tail -n 40 render.log
@@ -91,7 +113,7 @@ tail -n 40 render.log
 exit "$status"
 ```
 
-Exit 124 means the deadline hit, not a render error; any other status is the render's own. Report that status and the tail instead of guessing from the log.
+Exit 124 means the deadline hit, not a render error; any other status is the render's own. Report that status and the tail instead of guessing from the log. Without a process group (a shell with no job control and no `setsid`), `kill_render` falls back to the wrapper's own descendants through `ps`.
 
 After a verified render, offer one `feedback --rating` and a report for anything the person asked for that HyperFrames can't do; send either only when they ask (never on your own), and never when telemetry is off: `references/feedback.md`.
 
