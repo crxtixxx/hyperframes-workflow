@@ -791,8 +791,12 @@
         }
         .type-row .spec > *,
         .type-row > div:last-child > * {
-          zoom: 0.6;
           max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+        /* only display-scale specimens scale; body copy and labels keep their size */
+        .type-row .spec-xl {
+          zoom: 0.6;
         }
         .type-row .tok,
         .type-row .m,
@@ -832,8 +836,7 @@
         }
       }
       @media (max-width: 480px) {
-        .type-row .spec > *,
-        .type-row > div:last-child > * {
+        .type-row .spec-xl {
           zoom: 0.42;
         }
       }
@@ -1036,7 +1039,7 @@
         </div>
         <div class="spec">
           <span
-            class="disp"
+            class="disp spec-xl"
             style="
               font-size: 72px;
               color: var(--turquoise);
@@ -1051,7 +1054,7 @@
           <div class="tok">headline</div>
           <div class="m">Fredoka One · primary slide voice</div>
         </div>
-        <div class="spec"><span class="disp" style="font-size: 54px">Let's Play</span></div>
+        <div class="spec"><span class="disp spec-xl" style="font-size: 54px">Let's Play</span></div>
       </div>
       <div class="type-row">
         <div>

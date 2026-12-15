@@ -808,6 +808,14 @@
         .cover {
           padding: 36px 20px;
         }
+        /* the uppercase cover headline is wider than the box below ~600px */
+        .cover .inner {
+          max-width: 100%;
+        }
+        .cover h1 {
+          font-size: clamp(34px, 12vw, 64px);
+          overflow-wrap: anywhere;
+        }
         .swatches {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         }
@@ -826,8 +834,12 @@
         }
         .type-row .spec > *,
         .type-row > div:last-child > * {
-          zoom: 0.6;
           max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+        /* only display-scale specimens scale; body copy and labels keep their size */
+        .type-row .spec-xl {
+          zoom: 0.6;
         }
         .type-row .tok,
         .type-row .m,
@@ -860,8 +872,7 @@
         }
       }
       @media (max-width: 480px) {
-        .type-row .spec > *,
-        .type-row > div:last-child > * {
+        .type-row .spec-xl {
           zoom: 0.42;
         }
       }
@@ -998,7 +1009,7 @@
           <div class="tok">heading-xl</div>
           <div class="m">Inter 900 · uppercase · −0.03em</div>
         </div>
-        <div class="spec"><span class="disp" style="font-size: 80px">Maximal.</span></div>
+        <div class="spec"><span class="disp spec-xl" style="font-size: 80px">Maximal.</span></div>
       </div>
       <div class="type-row">
         <div>
@@ -1006,7 +1017,7 @@
           <div class="m">Inter 800 · uppercase · −0.02em</div>
         </div>
         <div class="spec">
-          <span class="disp" style="font-weight: 800; font-size: 50px">Bordered & Bold</span>
+          <span class="disp spec-xl" style="font-weight: 800; font-size: 50px">Bordered & Bold</span>
         </div>
       </div>
       <div class="type-row">
@@ -1015,7 +1026,7 @@
           <div class="m">Inter 900 · line 1</div>
         </div>
         <div class="spec">
-          <span class="disp" style="font-size: 64px; letter-spacing: -0.02em">240</span>
+          <span class="disp spec-xl" style="font-size: 64px; letter-spacing: -0.02em">240</span>
         </div>
       </div>
       <div class="type-row">

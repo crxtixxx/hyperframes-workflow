@@ -780,6 +780,10 @@
         section {
           padding: 64px 20px;
         }
+        /* 72% inner box + 8vw padding clipped the cover headline at 320/390 */
+        .cover .inner {
+          max-width: 100%;
+        }
         .swatches {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         }
@@ -798,8 +802,12 @@
         }
         .type-row .spec > *,
         .type-row > div:last-child > * {
-          zoom: 0.6;
           max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+        /* only display-scale specimens scale; body copy and labels keep their size */
+        .type-row .spec-xl {
+          zoom: 0.6;
         }
         .type-row .tok,
         .type-row .m,
@@ -838,8 +846,7 @@
         }
       }
       @media (max-width: 480px) {
-        .type-row .spec > *,
-        .type-row > div:last-child > * {
+        .type-row .spec-xl {
           zoom: 0.42;
         }
       }
@@ -969,7 +976,7 @@
           <div class="m">Playfair Display 400 · sentence case</div>
         </div>
         <div class="spec">
-          <span class="serif" style="font-size: 84px; line-height: 1.05">Considered.</span>
+          <span class="serif spec-xl" style="font-size: 84px; line-height: 1.05">Considered.</span>
         </div>
       </div>
       <div class="type-row">
@@ -977,7 +984,7 @@
           <div class="tok">h2</div>
           <div class="m">Playfair Display 400 · slide headline</div>
         </div>
-        <div class="spec"><span class="serif" style="font-size: 52px">Drawn in one line</span></div>
+        <div class="spec"><span class="serif spec-xl" style="font-size: 52px">Drawn in one line</span></div>
       </div>
       <div class="type-row">
         <div>
@@ -1004,7 +1011,7 @@
           <div class="m">Playfair Display 400 · 50% taupe</div>
         </div>
         <div class="spec">
-          <span class="serif" style="font-size: 80px; color: var(--line)">&ldquo;</span>
+          <span class="serif spec-xl" style="font-size: 80px; color: var(--line)">&ldquo;</span>
         </div>
       </div>
     </section>

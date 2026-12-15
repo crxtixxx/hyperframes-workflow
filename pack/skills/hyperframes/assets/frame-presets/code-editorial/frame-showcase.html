@@ -893,6 +893,27 @@
         .cover {
           padding: 48px 20px;
         }
+        /* the cover header and footline leave the absolute inset so they flow
+           above/below the h1 instead of overlapping it */
+        .cover .top,
+        .cover .footline {
+          position: static;
+          left: auto;
+          right: auto;
+          top: auto;
+          bottom: auto;
+          flex-wrap: wrap;
+          gap: 6px 18px;
+        }
+        .cover .top {
+          margin-bottom: 24px;
+        }
+        .cover .footline {
+          margin-top: 24px;
+        }
+        .cover h1 {
+          font-size: clamp(52px, 13vw, 184px);
+        }
         .swatches {
           grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         }
@@ -911,8 +932,12 @@
         }
         .type-row .spec > *,
         .type-row > div:last-child > * {
-          zoom: 0.6;
           max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+        /* only display-scale specimens scale; body copy and labels keep their size */
+        .type-row .spec-xl {
+          zoom: 0.6;
         }
         .type-row .tok,
         .type-row .m,
@@ -949,8 +974,7 @@
         }
       }
       @media (max-width: 480px) {
-        .type-row .spec > *,
-        .type-row > div:last-child > * {
+        .type-row .spec-xl {
           zoom: 0.42;
         }
       }
@@ -1077,7 +1101,7 @@
           <div class="m">EB Garamond · 500 · 190px · −0.028em · sentence</div>
         </div>
         <div>
-          <span class="serif" style="font-size: 108px; line-height: 0.98"
+          <span class="serif spec-xl" style="font-size: 108px; line-height: 0.98"
             >Streaming, end to end.</span
           >
         </div>
@@ -1087,7 +1111,7 @@
           <div class="tok">display</div>
           <div class="m">EB Garamond · 500 · 140px · −0.022em</div>
         </div>
-        <div><span class="serif" style="font-size: 80px">A serif that thinks.</span></div>
+        <div><span class="serif spec-xl" style="font-size: 80px">A serif that thinks.</span></div>
       </div>
       <div class="type-row">
         <div>
@@ -1095,7 +1119,7 @@
           <div class="m">EB Garamond · 500 · 180px · figure + mono unit</div>
         </div>
         <div>
-          <span class="serif" style="font-size: 96px; color: var(--ink)"
+          <span class="serif spec-xl" style="font-size: 96px; color: var(--ink)"
             >+1,204<span
               style="
                 font-family: var(--mono);
@@ -1151,7 +1175,7 @@
           <div class="m">EB Garamond · 400 · italic · the expressive register</div>
         </div>
         <div>
-          <span class="serif" style="font-style: italic; font-size: 46px; color: var(--ink)"
+          <span class="serif spec-xl" style="font-style: italic; font-size: 46px; color: var(--ink)"
             >Ship it when it reads like a person wrote it.</span
           >
         </div>
