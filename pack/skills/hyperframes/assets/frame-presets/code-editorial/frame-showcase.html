@@ -865,6 +865,95 @@
           grid-template-columns: 1fr 1fr;
         }
       }
+      /* narrow screens / browser zoom: stack page grids, wrap long tokens.
+         Fixed .frame specimens keep their own container-query sizing. */
+      @media (max-width: 760px) {
+        .sec-head,
+        .topbar {
+          flex-wrap: wrap;
+          row-gap: 10px;
+          align-items: flex-start;
+        }
+        .sec-head h2,
+        .topbar h2 {
+          font-size: clamp(26px, 7.4vw, 44px);
+        }
+        .sec-head .sp,
+        .topbar .sp {
+          display: none;
+        }
+        .sec-head .micro,
+        .sec-head .lab,
+        .topbar .lbl {
+          overflow-wrap: anywhere;
+        }
+        section {
+          padding: 64px 20px;
+        }
+        .cover {
+          padding: 48px 20px;
+        }
+        .swatches {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+        .type-row {
+          grid-template-columns: minmax(0, 1fr);
+          row-gap: 10px;
+          align-items: start;
+        }
+        .type-row > * {
+          min-width: 0;
+        }
+        .type-row .spec,
+        .type-row > div:last-child {
+          overflow: visible;
+          min-width: 0;
+        }
+        .type-row .spec > *,
+        .type-row > div:last-child > * {
+          zoom: 0.6;
+          max-width: 100%;
+        }
+        .type-row .tok,
+        .type-row .m,
+        .type-row > div:last-child > * {
+          overflow-wrap: anywhere;
+        }
+        .cgrid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .cgrid > * {
+          grid-column: 1 / -1;
+        }
+        .cgrid [style*="display: grid"] {
+          grid-template-columns: minmax(0, 1fr) !important;
+        }
+        .dos {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        pre {
+          white-space: pre-wrap;
+          overflow-wrap: anywhere;
+        }
+        .foot {
+          flex-wrap: wrap;
+          gap: 12px;
+          padding: 32px 20px;
+        }
+        .foot .l {
+          font-size: clamp(20px, 6vw, 28px);
+          overflow-wrap: anywhere;
+        }
+        .foot .r {
+          overflow-wrap: anywhere;
+        }
+      }
+      @media (max-width: 480px) {
+        .type-row .spec > *,
+        .type-row > div:last-child > * {
+          zoom: 0.42;
+        }
+      }
     </style>
   </head>
   <body>
@@ -1343,7 +1432,7 @@
       .capdemo .w {
         display: inline-block;
         padding: 0 0.02em 0.06em;
-        color: color-mix(in srgb, var(--cap-ink) 40%, var(--cap-canvas));
+        color: color-mix(in srgb, var(--cap-ink) 62%, var(--cap-canvas));
         border-bottom: 0.16cqw solid transparent;
       }
       .capdemo .w.spoken {
