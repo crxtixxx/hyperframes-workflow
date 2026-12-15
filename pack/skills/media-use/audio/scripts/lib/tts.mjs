@@ -493,9 +493,7 @@ export async function synthesizeHeygen(
       if (isTimeout(error)) return timedOut("media");
       return mediaFailed(error);
     }
-    if (!res.ok) {
-      return { ok: false, words: null, error: `audio_url fetch failed: HTTP ${res.status}` };
-    }
+    if (!res.ok) return mediaFailed(new Error(`HTTP ${res.status}`));
     // Capped read: a declared or streamed body past ttsMaxBytes() stops here, so a
     // lying content-length can't buffer the whole file.
     let bytes;

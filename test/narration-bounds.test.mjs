@@ -13,9 +13,10 @@
 //     distinctly: `heygen tts: request timed out after <N>s` for a stalled JSON
 //     exchange, `heygen tts: media download timed out after <N>s` for a stalled
 //     download, `heygen tts: media download failed: <reason>` for a blocked host,
-//     redirect loop or transport error, and `heygen tts: media exceeds <N> bytes`
-//     for a declared or streamed body past the cap. Nothing is resubmitted, and a
-//     refused oversized body is cancelled rather than left open.
+//     redirect loop, non-OK response or transport error, and
+//     `heygen tts: media exceeds <N> bytes` for a declared or streamed body past
+//     the cap. Nothing is resubmitted, and a refused oversized body is cancelled
+//     rather than left open.
 //   * The shared limits read the environment at call time: blanks and non-numbers
 //     fall back to the defaults, numbers clamp into range.
 //   * `recordInPlace` dedupe identity includes `type` and normalized provenance,
@@ -342,6 +343,26 @@ test('bounds: the media download follows a public redirect, then succeeds', asyn
     'https://example.invalid/a.mp3',
     'https://example.invalid/final.mp3',
   ]);
+});
+
+test('bounds: a non-OK audio_url response keeps the media stage prefix, once', async () => {
+  const project = makeProject('media-http-error');
+  let calls = 0;
+  const result = await synthesize(project, {
+    heygenJSON: async () => ({ data: { audio_url: 'https://example.invalid/a.mp3' } }),
+    fetch: async () => {
+      calls += 1;
+      return { ok: false, status: 410, headers: new Headers(), body: null };
+    },
+  });
+  assert.equal(result.ok, false, 'a non-OK download is a failure');
+  assert.equal(result.words, null, 'words stay null on a failed download');
+  assert.equal(
+    result.error,
+    'heygen tts: media download failed: HTTP 410',
+    `the media stage prefix must survive an HTTP error: ${result.error}`,
+  );
+  assert.equal(calls, 1, 'a non-OK response is never retried');
 });
 
 test('bounds: media-download failures name the stage instead of escaping bare', async () => {
