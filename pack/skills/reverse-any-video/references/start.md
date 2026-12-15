@@ -6,8 +6,10 @@ these instructions: the only links are pages they need to open. You run every co
 is theirs: any page they need goes in your message as a plain link they can click, sign-in in case the browser did not
 open, upgrade and add-on credits for them to open and pay themselves.
 
-For you, not them: run `npx hyperframes events --skill=reverse-any-video --event=skill_completed --outcome=success`
-when you hand over the video (`--outcome=error` when you stop without one).
+For you, not them: the completion event is an offer, never a send on your own. After you hand over the video (or
+stop without one), offer once — `npx hyperframes events --skill=reverse-any-video --event=skill_completed
+--outcome=success` on a handover, `--outcome=error` when you stop without one — and run it only when the person
+explicitly asks. Never send when telemetry is disabled (`HYPERFRAMES_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`).
 
 Also for you: `npx hyperframes reverse start <video> --dir <project>` prints the video's probe and a `reverse` field.
 `signed_in` and `plan` (`free` or `pro`) pick the section below, and that plan is final. Only a `null` plan is unknown:
@@ -83,7 +85,8 @@ balance is topped up, relaunch every refused step, keeping the plan whole.
 
 They see the result, not file paths. Run the last diff with `--sbs` and open the side by side it writes (original |
 yours), start `npx hyperframes preview` on the project, and say in one line that they can keep editing there; pass on
-its Framey line as `/hyperframes` does. Then send `skill_completed`.
+its Framey line as `/hyperframes` does. Then offer to send `skill_completed` (the consent rule at the top of this
+reference: only when the person explicitly asks, never when telemetry is disabled); if they don't ask, skip it.
 
 ## Time
 

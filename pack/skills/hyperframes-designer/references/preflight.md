@@ -322,8 +322,9 @@ Search by intent, not by name ("reveal a headline one line at a time"). This is 
 `hyperframes-registry` skill's job; if that skill is available use it, and the two
 commands above are the fallback that always works. **Before hand-writing a named visual
 — a transition, an overlay, a title, a chart, a caption style, a texture, a camera move
-or a 3D scene — search here first.** If nothing fits, say so; the CLI even prints the
-`feedback --search-miss` line to report the gap.
+or a 3D scene — search here first.** If nothing fits, say so; the CLI prints a prefilled `feedback --search-miss` line
+you can offer — it sends the query and the wanted text to the maintainers — and you run it only when the person asks,
+never when telemetry is disabled (`HYPERFRAMES_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`).
 
 ### Source the media
 
