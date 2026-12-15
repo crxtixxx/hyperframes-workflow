@@ -1,5 +1,6 @@
 import "../../../scripts/lib/windows-exe-search.mjs";
-import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
+import { fetchMedia, readCappedBody } from "../../../scripts/lib/media-fetch.mjs";
+import { ttsMaxBytes, ttsTimeoutMs } from "../../../scripts/lib/remote-limits.mjs";
 import { creditLimit, refuseUnderLimit } from "../../../scripts/lib/credit-limit.mjs";
 // tts.mjs — multi-provider TTS for the media audio engine. A route is chosen ONLY from an explicit
 // selection (request.provider / --provider): missing or "auto" is the local Kokoro route, and no
@@ -434,26 +435,67 @@ export async function synthesizeHeygen(
   const authHeaders = deps.heygenAuthHeaders ?? heygenAuthHeaders;
   const fetchImpl = deps.fetch ?? fetch;
   const transcode = deps.transcodeToWav ?? transcodeToWav;
+  // One application deadline covers the JSON request and the media download, so a
+  // stalled provider fails instead of hanging the run. Each failure is reported once
+  // with its own stage prefix below; nothing is resubmitted.
+  const timeoutMs = ttsTimeoutMs();
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const maxBytes = ttsMaxBytes();
+  // One wording per stage, and one check for "the deadline ended this attempt"
+  // (a stalled socket surfaces as AbortError/TimeoutError, and the signal itself
+  // records whether the deadline fired). Neither path retries.
+  const timedOut = () => ({
+    ok: false,
+    words: null,
+    error: `heygen tts: request timed out after ${timeoutMs / 1000}s`,
+  });
+  const isTimeout = (error) =>
+    Boolean(
+      deadline.aborted || error?.name === "AbortError" || error?.name === "TimeoutError",
+    );
   try {
     // Final dispatch guard (DA-016): the cap check inside the try keeps the
     // { ok:false, words:null, error } contract for every failure path.
     assertDirectTtsBudget("heygen", deps.projectDir ?? projectDir);
     const body = { text, voice_id: voiceId, speed };
     if (lang !== "en") body.language = lang;
-    const payload = await requestJSON(`/voices/speech`, {
-      method: "POST",
-      headers: headers ?? authHeaders(),
-      body,
-    });
+    let payload;
+    try {
+      payload = await requestJSON(`/voices/speech`, {
+        method: "POST",
+        headers: headers ?? authHeaders(),
+        body,
+        signal: deadline,
+      });
+    } catch (error) {
+      if (isTimeout(error)) return timedOut();
+      throw error;
+    }
     const inner = payload.data ?? payload;
     if (!inner.audio_url) {
       return { ok: false, words: null, error: "HeyGen /voices/speech returned no audio_url" };
     }
-    const res = await fetchMedia(inner.audio_url, { fetchImpl });
+    let res;
+    try {
+      res = await fetchMedia(inner.audio_url, { fetchImpl, signal: deadline });
+    } catch (error) {
+      if (isTimeout(error)) return timedOut();
+      throw error;
+    }
     if (!res.ok) {
       return { ok: false, words: null, error: `audio_url fetch failed: HTTP ${res.status}` };
     }
-    const bytes = Buffer.from(await res.arrayBuffer());
+    // Capped read: a declared or streamed body past ttsMaxBytes() stops here, so a
+    // lying content-length can't buffer the whole file.
+    let bytes;
+    try {
+      bytes = await readCappedBody(res, maxBytes, "heygen tts: media");
+    } catch (error) {
+      if (isTimeout(error)) return timedOut();
+      if (String(error?.message ?? "").includes(" exceeds "))
+        return { ok: false, words: null, error: `heygen tts: media exceeds ${maxBytes} bytes` };
+      throw error;
+    }
     // .wav output → transcode to 44.1k mono; .mp3 → raw bytes (no ffmpeg). The
     // engine always asks for .wav; the standalone heygen-tts CLI may ask for .mp3.
     if (wavAbs.endsWith(".wav")) {

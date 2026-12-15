@@ -1,4 +1,5 @@
 import { fetchMedia } from "../../../scripts/lib/media-fetch.mjs";
+import { ttsTimeoutMs } from "../../../scripts/lib/remote-limits.mjs";
 import { receivedFileState } from "../../../scripts/lib/received-env.mjs";
 import { terminalText } from "../../../scripts/lib/terminal-text.mjs";
 // heygen.mjs — vendored HeyGen REST helpers (auth + transport) for the audio
@@ -523,13 +524,34 @@ export function heygenAuthHeaders({ allowApiKeyFallback = true } = {}) {
 // or Bearer), and Node's default follow mode would replay those headers to whatever
 // origin answers a 3xx — an unapproved origin or protocol. Refuse the redirect
 // instead: no forwarding, no retry.
-export async function heygenJSON(path, { method = "GET", headers = {}, body } = {}) {
-  const opts = { method, headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers }, redirect: "error" };
+// A deadline bounds the whole exchange: a stalled provider socket otherwise hangs
+// the caller forever. Callers with their own budget pass `signal`; without one the
+// shared TTS deadline applies. A timeout is one thrown Error, never a second request.
+export async function heygenJSON(path, { method = "GET", headers = {}, body, signal } = {}) {
+  const timeoutMs = ttsTimeoutMs();
+  const deadline = signal ?? AbortSignal.timeout(timeoutMs);
+  const opts = {
+    method,
+    headers: { ...HEYGEN_CLIENT_SOURCE_HEADERS, ...headers },
+    redirect: "error",
+    signal: deadline,
+  };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(`${heygenBase()}${path}`, opts);
+  let res;
+  try {
+    res = await fetch(`${heygenBase()}${path}`, opts);
+  } catch (error) {
+    if (
+      error?.name === "AbortError" ||
+      error?.name === "TimeoutError" ||
+      deadline.reason?.name === "TimeoutError"
+    )
+      throw new Error(`HeyGen ${method} ${path} timed out after ${timeoutMs / 1000}s`);
+    throw error;
+  }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
     const message = `HeyGen ${method} ${path} → HTTP ${res.status}${detail ? `\n${detail.slice(0, 300)}` : ""}`;

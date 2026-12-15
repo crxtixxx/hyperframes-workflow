@@ -142,7 +142,29 @@ export function currentRecords(projectDir) {
   return records.filter((record, index) => !record.path || last.get(record.path) === index);
 }
 
-/** Records a file already in the project where it is, unless its current record already says the same thing. */
+/** Canonical form of a provenance object, for dedupe identity: `prompt` normalized,
+ *  keys sorted (nested objects too), undefined fields dropped, so records that say
+ *  the same thing compare equal however they were written. */
+function provenanceKey(provenance) {
+  if (provenance == null) return null;
+  if (typeof provenance !== "object") return String(provenance);
+  const canonical = (value) => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value && typeof value === "object")
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    return value;
+  };
+  const normalized = Object.fromEntries(
+    Object.entries(provenance)
+      .filter(([, value]) => value !== undefined)
+      .map(([key, value]) => [key, key === "prompt" ? normalizePrompt(value) : value]),
+  );
+  return JSON.stringify(canonical(normalized));
+}
+
+/** Records a file already in the project where it is, unless its current record already says the same thing.
+ *  The comparison is the record's identity: type, source, description, rounded duration, and normalized
+ *  provenance. A different provider (or prompt) is a different record, so replacing the audio appends. */
 export function recordInPlace(
   projectDir,
   { type, path, source, description, duration, provenance },
@@ -156,9 +178,10 @@ export function recordInPlace(
   };
   return withMediaLock(projectDir, () => {
     const latest = latestRecordFor(projectDir, path);
-    const same = ["source", "description", "duration"].every(
-      (key) => latest?.[key] === fields[key],
-    );
+    const same =
+      ["type", "source", "description", "duration"].every(
+        (key) => latest?.[key] === fields[key],
+      ) && provenanceKey(latest?.provenance) === provenanceKey(provenance);
     if (latest && same) return latest;
     const record = { id: nextFreeId(projectDir, type), ...fields, provenance };
     appendRecord(projectDir, record);
