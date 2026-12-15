@@ -73,14 +73,14 @@ Work top to bottom. Treat the first section as the gate for unattended upgrades 
 
 ## 4. Check external behavior and polish the shipped workflow
 
-- [ ] **Decide defaults for telemetry and media reuse across projects** (DA-018, DA-019). Verify what the supported upstream CLI actually sends and stores and whether its opt-outs work. Test with two isolated projects. Align bundled instructions with the chosen consent and project-only behavior.
-- [ ] **Bound remote TTS and keep provenance current** (DA-020, DA-021). Add deadlines and response-size limits, test stalled and oversized responses with mocks, and update recorded provider metadata when audio is replaced.
-- [ ] **Make detached render waits bounded** (DA-014). Check both process exit and elapsed time. Surface the exit status and useful log output when rendering fails.
-- [ ] **Verify and fix showcase readability** (DA-009, DA-010, DA-013). Check the affected typography grids on narrow screens and at browser zoom. Check caption and cover contrast in an exported sample and keep the preview and copyable preset in sync.
+- [x] **Decide defaults for telemetry and media reuse across projects** (DA-018, DA-019). Verify what the supported upstream CLI actually sends and stores and whether its opt-outs work. Test with two isolated projects. Align bundled instructions with the chosen consent and project-only behavior.
+- [x] **Bound remote TTS and keep provenance current** (DA-020, DA-021). Add deadlines and response-size limits, test stalled and oversized responses with mocks, and update recorded provider metadata when audio is replaced.
+- [x] **Make detached render waits bounded** (DA-014). Check both process exit and elapsed time. Surface the exit status and useful log output when rendering fails.
+- [x] **Verify and fix showcase readability** (DA-009, DA-010, DA-013). Check the affected typography grids on narrow screens and at browser zoom. Check caption and cover contrast in an exported sample and keep the preview and copyable preset in sync.
 
 ## 5. Verify the workflow again after polish
 
-- [ ] **Re-run release verification on the polished bundle.** From a clean project and isolated home, retest the packaged installer and update paths, then have the designated evaluation model follow the installed skills and produce the same provider-free render fixture. Compare routing, install and render results, artifacts, and the time and effort needed against the pre-polish baseline. Record the pinned versions and any remaining platform gaps before deciding whether to publish.
+- [x] **Re-run release verification on the polished bundle.** From a clean project and isolated home, retest the packaged installer and update paths, then have the designated evaluation model follow the installed skills and produce the same provider-free render fixture. Compare routing, install and render results, artifacts, and the time and effort needed against the pre-polish baseline. Record the pinned versions and any remaining platform gaps before deciding whether to publish.
 
 ## 6. Consider publishing an npm package
 

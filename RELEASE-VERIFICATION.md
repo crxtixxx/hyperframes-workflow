@@ -2,8 +2,9 @@
 
 Durable release evidence for `to_fix.md` §3: pin a tested HyperFrames CLI
 release, one launcher/update convention (DA-011, DA-017), and reproducible
-provenance. macOS only; no Windows run, no workflow polish, no npm publication,
-no telemetry/remote-TTS/detached-render/showcase work, and no render.
+provenance. macOS only; no Windows run, no npm publication. Sections 1–8 record
+the 2026-12-14 pre-polish state; §9 records the 2026-12-15 post-polish
+verification and zero-drift replay (DA-009/010/013/014/018/019/020/021).
 
 ## 1. Pinned release
 
@@ -237,9 +238,9 @@ GSAP CDN, so a cold cache needs network. Documented, not polished.
 
 - macOS and Linux (Debian Bookworm arm64) installer cells are recorded in §3;
   **native Windows is deferred** (no Windows commands were run).
-- The 1214 evaluation was the only session that ran HyperFrames renders; its
-  two renders matched. The §6 fixture was not re-rendered after the launcher
-  was pinned.
+- The 1214 evaluation ran two matching renders. §9 adds two post-polish
+  replays of the §6 fixture through the pinned launcher, both byte-identical to
+  the 1214 baseline; see §9 for the remaining post-polish limits.
 - The pin is verified against the pack launcher in an isolated project; the 1214
   installed project predates the pin and still floats until reinstalled.
 - The private GitHub clone was tested through the packaged CLI (see §3); npm
@@ -249,3 +250,122 @@ GSAP CDN, so a cold cache needs network. Documented, not polished.
 - Option 3 end-to-end harness tests are a separate lane.
 - Node 22.x *render* smoke (as opposed to the installer matrix) is a separate,
   not-yet-run item.
+
+## 9. 2026-12-15 post-polish verification (DA-009/010/013/014/018/019/020/021)
+
+Covers `to_fix.md` §§4–5. Source base `1ab066d`, final `0ec15c5` (clean tree).
+Environment: macOS arm64 (Apple M1 Pro), Node 26.13.0, FFmpeg/ffprobe 9.0.2,
+pinned `hyperframes@0.9.72`, Chrome/GPU. Native Windows and npm publication
+remain deferred.
+
+### 9.1 Changes landed
+
+| Commit | Change |
+| --- | --- |
+| `9a8407b` | Remote TTS bounds (120 s deadline, 64 MiB cap, clamped env overrides, no auto-retry, stage-specific errors) and provenance-aware manifest dedupe. |
+| `7f1e7e9` | Consent-first telemetry docs (no startup beacon; `events`/`feedback` opt-in; both opt-outs documented) and project-scoped media reuse docs. |
+| `09d091e` | Bounded detached-render waits (process exit + wall-clock deadline + log tail; no `until grep`/`pgrep`). |
+| `9e5ae5c` | Showcase readability: narrow-screen stacking, Blue Professional metadata `--muted`, Code Editorial upcoming caption 62% ink mix synced in preview and skin. |
+| `e299a39` | Review fixes: cancel capped TTS body on declared oversize; label media failures by stage; classify post-header body stalls as timeouts; document TTS overrides; clamp/cancel tests. |
+| `8abe567` | Review fixes: qualify entrypoint consent wording; scope the CI opt-out claim by surface; offer-only feedback bullets; detached wait starts in its own process group and kills it; consent test rejects injected beacons. |
+| `3c4cdfb` | Review fixes: zoom scoped to display specimens only (body/micro text keeps desktop size); Blue cover eyebrow `--muted` (5.08:1); Code header in-flow and cover h1 clamps at narrow widths; token-parsing contrast tests. |
+| `7b3a2b0` | Review fixes: zsh-safe job-control probe, descendant snapshot reused for KILL, zsh-safe `status` variable. |
+| `ef476a1` | Review fixes: gate remaining sends (`start.md` completion event, `preflight.md` search-miss, `preview-render.md`, `search.md`); consent test recursively scans every bundled Markdown file. |
+| `0ec15c5` | Review fix: non-OK narration download keeps the `heygen tts: media download failed: HTTP <status>` prefix. |
+
+### 9.2 Install/update verification (final bundle)
+
+- Tarball built from tree `0ec15c5` with `npm pack`:
+  `superreels-0.1.0.tgz`, sha256
+  `9f006db0d4b1df1b425d40221d441888b2e85c83519f37ae91f8fb31ce58846d`,
+  751,032 bytes, 215 entries, 8 skill `SKILL.md` files; contains `install.mjs`,
+  `pack/`, `bootstrap/`, `README.md`, `LICENSE`, `NOTICE.md`. (An earlier pack
+  from `3c4cdfb` had sha256 `1c77b51d…`; superseded after the focused review
+  fixes.)
+- Clean project + isolated HOME and npm cache:
+  `npm exec --package=<tgz> -- superreels --mode local --project <project>` →
+  exit 0 in 1 s; 8 skills; `AGENTS.md` has exactly one managed block (1 start,
+  1 end); launcher `PINNED_CLI = "0.9.72"`; installed pack contains the final
+  consent, zsh-safe wait and TTS edits.
+- Repeat install → `Up to date: 8 skill(s)…; AGENTS.md unchanged`, one block.
+- Bootstrap `--mode bootstrap --harness opencode` → cache at
+  `~/.agents/SuperReels` (content sha256
+  `0850aedf06f9e9621d5ed1f3e9ca5243820ab7b402e93a627f7eeb0b23cf3e66`,
+  release 0.1.0) plus `~/.agents/skills/install-superreels`;
+  `--mode cache-install` into a fresh project → 8 skills and one block; repeat
+  → up to date.
+- Observation: successful runs retain recoverable `.hyperframes-stage-*`,
+  `.hyperframes-backup-*` and `.hyperframes-install-recovery` directories in
+  `.opencode` and `~/.agents` (existing installer design; unchanged here).
+
+### 9.3 Zero-drift replay (evaluation model `deepseek/deepseek-flash#high`)
+
+The evaluator read the installed `AGENTS.md` and skills from the clean project,
+was given the fixture copy and the delivery task, and was not given the
+baseline command recipe. No generation provider or paid API was used. On the
+final bundle it chose: launcher `check --json` (3 s) → `snapshot --review`
+(5 s) → `render --quality delivery -o zero-drift.mp4` (6 s; CLI reported 4.8 s,
+150 frames) → `ffprobe`/`audio --json` checks → decoded frame inspection and
+copy to `output/` (active shell ≈17 s total). `check`: `ok: true`, 0
+errors/warnings, contrast 19/19, layout 9 samples 0 issues, craft 40 samples 0
+findings, info `audio_none` (5 s silent film). Snapshots showed the title and
+card beats, a clean hard cut at 1.6 s, and legible phone-sheet frames. The
+earlier replay on the `3c4cdfb` bundle took ≈32 s active shell and needed one
+retry of its own frame-extraction command (ffmpeg 9 removed `-vsync`).
+
+Output: 276,669 bytes, H.264 High yuv420p, 1920×1080, 30/1 fps, 150 frames,
+5.000000 s, silent. sha256
+`7a0a481284354508c8b4fcefaae23944fa6b11ab34728c88eba9ef3a8ee1cf96`;
+`cmp` byte-identical to the 1214 baseline artifact
+(`Testing/skill-eval-1214/hyperframes/zero-drift/output/zero-drift.mp4`);
+decoded framemd5 sha256
+`c58a72fbeba32b9e71c862150049fa9adb39d127f5287039abab4eacf009013e`
+identical for both. Both post-polish replays (`3c4cdfb` and `0ec15c5` bundles)
+matched the baseline. The CLI `_meta` offered `0.10.46`; the pack pin was kept
+at `0.9.72`.
+
+| Run | Model | Cost (USD) | Input | Output | Reasoning | Cache-read | Active shell | Render |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1214 baseline | DeepSeek V4.1 Flash 1214 | 0.03868 | 65,829 | 16,842 | 18,343 | 2,564,480 | not recorded | not recorded |
+| post-polish (`3c4cdfb`) | `deepseek/deepseek-flash#high` | 0.02005 | 68,353 | 7,589 | 3,746 | 998,144 | ≈32 s | ≈11 s |
+| post-polish final (`0ec15c5`) | `deepseek/deepseek-flash#high` | 0.01840 | 68,012 | 6,596 | 2,578 | 896,640 | ≈17 s | ≈6 s |
+
+### 9.4 Independent review and test suite
+
+- Three parallel review lanes (code/resilience, docs/consent, showcase/a11y)
+  ran on `tokenharbor/deepseek-v4.1-flash-1017#high`; all returned
+  approve-with-fixes. A focused follow-up found two narrow blockers (zsh
+  job-control abort; two remaining auto-send references), both fixed before the
+  final commits above.
+- Final suite: `node --test test/*.test.mjs` from `source/` → **171 pass, 0
+  fail, 0 skip** (Node 26.13.0, ≈25 s). Regression tests include narration
+  bounds (11), pack consent (15, recursive all-Markdown scan) and showcase
+  contrast (5).
+- Detached-wait harness: **61/61** checks across sh, bash, dash and zsh —
+  harmless child exit status, timeout exit 124, TERM-ignoring process, setsid
+  shim, and the no-`setsid` macOS path. Injection mutation checks for the
+  consent and showcase tests fail as expected.
+- Showcase measurements: no horizontal overflow at 320/390/640/1440 CSS px for
+  all six presets; body/micro/eyebrow text keeps desktop sizes at 320; Blue
+  metadata/eyebrow 5.08:1; Code Editorial upcoming caption 5.06:1 in both
+  preview and skin; 1920×1080 `.frame` stays 16:9 and the caption band stays
+  16.67cqh.
+
+### 9.5 Remaining gaps
+
+- `downloadTo` in `heygen.mjs` (music/SFX only) remains uncapped and unbounded
+  by the TTS limits; it is outside the narration path and documented as such.
+- The wait snippet was exercised only with harmless shell children and a
+  `setsid` shim (real `setsid` is absent on macOS); no real long render hit the
+  timeout. A TERM-ignoring process takes the deadline plus the ≈5 s grace.
+- Showcase verification used Chromium/Playwright at 320/390/640 (640 as the
+  200% zoom proxy)/1440/1920, not real browser zoom keybindings or
+  Firefox/Safari; the caption skin was measured in its own DOM, not a mounted
+  render.
+- No live HeyGen/network calls were made; narration tests are stub-only.
+  CI/opt-out behaviour was checked against installed `0.9.72` source and the
+  earlier interception traces, not re-intercepted in the final pass.
+- Node 22.x render smoke was not run (Node 22 is covered by the installer
+  matrix; renders ran on Node 26.13.0).
+- Native Windows testing and npm publication remain deferred; unscoped
+  `superreels` availability was not rechecked.
