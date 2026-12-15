@@ -42,6 +42,26 @@ The following upstream files are intentionally modified in this bundle:
   `skills/media-use/references/telemetry-dashboard.md`: corrected to state that
   this bundle's helper emits no telemetry, and to distinguish the unchanged
   official CLI's telemetry and opt-outs.
+- The six skill entrypoints (`skills/hyperframes/SKILL.md`,
+  `skills/hyperframes-cli/SKILL.md`, `skills/hyperframes-registry/SKILL.md`,
+  `skills/media-use/SKILL.md`, `skills/reverse-any-video/SKILL.md`,
+  `skills/style-sampling/SKILL.md`) no longer instruct a startup usage beacon.
+  Telemetry and feedback are documented as opt-in: they run only when the person
+  explicitly asks, and both honour `HYPERFRAMES_NO_TELEMETRY=1` and
+  `DO_NOT_TRACK=1` — verified against the pinned 0.9.72 CLI, where either
+  variable stops the send before any socket is opened.
+- `skills/hyperframes-cli/references/feedback.md`,
+  `skills/hyperframes-cli/references/upgrade-info-misc.md`,
+  `skills/media-use/references/meta.md` and
+  `skills/media-use/references/telemetry-dashboard.md`: feedback and telemetry
+  are described as opt-in for this bundle, while the official CLI's own default
+  and opt-outs are stated as they are upstream.
+- `skills/media-use/SKILL.md` and `skills/media-use/references/resolve.md`: the
+  documented reuse scope is the project's `.media/`; global `~/.media/` reuse and
+  promotion are explicit opt-in (`--candidates` → `--reuse`), with the upstream
+  auto-promote/auto-import behaviour recorded as a limitation and
+  `HYPERFRAMES_MEDIA_HOME=<project dir>` as the project-only route. The official
+  CLI itself is unchanged.
 - `skills/hyperframes-designer/SKILL.md`: stale local example/research paths and
   fork update directions were revised as described above; the skill now resolves
   the bundled `hyperframes` sibling before any global npm copy and states one

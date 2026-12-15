@@ -107,6 +107,8 @@ npx hyperframes telemetry enable      # re-enable telemetry
 
 Telemetry is usage counters only. It is anonymous until the user signs in to HeyGen; after `auth login` it is linked to their HeyGen account (email and username), so don't tell a signed-in user it is anonymous. Disable globally with `HYPERFRAMES_NO_TELEMETRY=1` if env-var control is preferred over the subcommand.
 
+**In this bundle the telemetry commands are opt-in.** Nothing runs `hyperframes events --skill=<id>`, `feedback` or any other telemetry-sending command on its own; run one only when the person explicitly asks. The official CLI's default is the opposite (it sends usage counters unless disabled), so say that plainly if they ask what the tool does upstream. Both opt-outs are verified against the pinned release — `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1` (also `hyperframes telemetry disable`) stop every send before any socket is opened.
+
 Events include two fingerprint properties used to distinguish managed-sandbox runs from real laptops — no PII, no env-var **values**, only existence checks:
 
 - **`sandbox_runtime`**: `gvisor` / `firecracker` / `docker` / `kvm` / `wsl` / `null`. gVisor via kernel string + `/proc/version`. Firecracker via `/dev/vsock` + DMI sys_vendor. Docker via `/.dockerenv` + cgroup.

@@ -15,7 +15,7 @@ HyperFrames owns media _playback_; media-use owns everything else. Each row is e
 | No agent media-ops (cut/reframe/transform) | `references/operations.md` + `resolve --from` to register outputs                                                                                                                                                                                        |
 | No transcript-driven cutting               | `scripts/transcript-cut.mjs` compiles word-timestamp edits into cut lists                                                                                                                                                                                |
 | No auto-duck / publish loudness            | `scripts/audio-duck.mjs` + `references/operations.md` loudnorm/sidechain recipes                                                                                                                                                                         |
-| No cross-project memory                    | global content-addressed cache + auto-promote (`~/.media`)                                                                                                                                                                                               |
+| No cross-project memory                    | project `.media/` ledger is the documented scope; cross-project reuse is explicit opt-in (`--candidates` → `--reuse`); the upstream global cache (`~/.media`) auto-promotes unless `HYPERFRAMES_MEDIA_HOME` pins it |
 | Grade recipes and LUT freezing             | `resolve --type grade` emits a paste-ready recipe and `resolve --type lut` freezes validated `.cube` files; direct element analysis/authoring lives in `hyperframes media-treatment`                                                                     |
 | No image generation                        | `resolve --type image` — RAM-graded local mflux (FLUX), codex `image_gen` upsell                                                                                                                                                                         |
 | No video generation                        | `resolve --type video` — HeyGen avatar video first (free-usage path, sign-in nudge on auth failure), local LTX fallback (`videogen` ladder); image-to-video, photo-avatar, dub/translate remain manual `heygen` CLI recipes (`references/operations.md`) |
@@ -42,9 +42,20 @@ from this bundle, and no PostHog project key is included. `resolve` (and the
 other CLI commands) do not go through that helper: they run the separately
 acquired official HyperFrames CLI, which is unchanged and keeps its own
 telemetry, identity and opt-outs (`HYPERFRAMES_NO_TELEMETRY=1`,
-`DO_NOT_TRACK=1`, its config setting, and off in CI/dev); see that tool's
-documentation for that behavior. A no-op helper never waits on or fails from
-telemetry.
+`DO_NOT_TRACK=1`, `hyperframes telemetry disable`); unlike the bundled helper,
+the official CLI does **not** switch telemetry off for `CI` — it only excludes
+CI installs from canary cohorts, so a CI run still sends unless one of those
+three switches is set. See that tool's documentation for its behavior. A no-op
+helper never waits on or fails from telemetry.
+
+**Consent in this bundle.** No bundled instruction runs `hyperframes events
+--skill=<id>` or `hyperframes feedback` automatically; both are opt-in and run
+only when the person explicitly asks. That matters because the official CLI's own
+default is to send: it emits `media_use_*` (and CLI) events on every resolve
+unless disabled, so an untouched `resolve` is a send. Verified on the pinned
+`0.9.72`: `HYPERFRAMES_NO_TELEMETRY=1` and `DO_NOT_TRACK=1` each suppress it
+completely (no socket attempt, no install id minted), and `hyperframes telemetry
+disable` writes the same switch to `~/.hyperframes/config.json`.
 
 HeyGen request tagging: every generating `heygen` call (TTS, avatar video, catalog
 search) carries the allowlisted `X-HeyGen-Client-Source: media-use` header, sourced
@@ -61,3 +72,10 @@ and account linkage exactly as documented upstream; its opt-outs
 (`HYPERFRAMES_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`) govern that official tool, not
 this no-op helper. Intent text, file names and paths are not collected by the
 bundled helpers because nothing is sent.
+
+Media scope is a privacy matter too: the official CLI auto-promotes resolved
+assets into the shared `~/.media/` library, which is readable by every later
+project on the machine. This bundle's documented scope is the project's own
+`.media/`; set `HYPERFRAMES_MEDIA_HOME=<project dir>` to keep the global tier
+inside one project, and import a global asset only through explicit
+`--candidates` → `--reuse` with the person's agreement.

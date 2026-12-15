@@ -9,6 +9,14 @@ HyperFrames CLI, which emits the events below under its own telemetry and
 opt-outs. Local complement for this bundle: `resolve --stats` (same questions,
 from `.media/` + `~/.media`, no dashboard access needed).
 
+**Consent in this bundle.** Emitting these events is opt-in: none of the bundled
+instructions send them, and `hyperframes events --skill=<id>` /
+`hyperframes feedback` run only when the person explicitly asks. The official
+CLI's `resolve` still emits `media_use_*` on its own default, so the dashboard
+below describes what that tool does, not what this bundle triggers. Verified on
+the pinned `0.9.72`: with `HYPERFRAMES_NO_TELEMETRY=1` or `DO_NOT_TRACK=1` set,
+the command makes no network attempt at all, so those events never arrive.
+
 ## Identity (official CLI telemetry only)
 
 Official CLI events attribute to the **same person as the hyperframes CLI and
@@ -16,7 +24,9 @@ studio** — its shared install id in `~/.hyperframes/config.json` (`anonymousId
 stitched to the HeyGen account (`$identify`, `distinct_id` = email/username) on
 sign-in. Not fully anonymous by design; pseudonymous before sign-in,
 account-linked after. `$ip:null`. Opt-out: `HYPERFRAMES_NO_TELEMETRY=1` /
-`DO_NOT_TRACK=1` (also CI, dev). The bundled local edit helpers are excluded
+`DO_NOT_TRACK=1` / `hyperframes telemetry disable`. A `CI` run is not opted out
+by itself (it is only excluded from canary cohorts), so set one of those three
+in CI too. The bundled local edit helpers are excluded
 from all of this because they send nothing; `resolve` runs the official CLI and
 is covered by that tool's telemetry above.
 

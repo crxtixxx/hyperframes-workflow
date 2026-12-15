@@ -61,8 +61,8 @@ npx hyperframes media-use resolve --type lut --intent "teal orange blockbuster" 
 | `--intent, -i`  | What you need (natural language)                                                     |
 | `--entity, -e`  | Entity name for cache matching (optional)                                            |
 | `--project, -p` | Project directory (default: .)                                                       |
-| `--candidates`  | List reusable assets (project + global cache) for `--type`; no download, no mutation |
-| `--reuse <sha>` | Import a specific global-cache asset (by content sha/prefix, from `--candidates`)    |
+| `--candidates`  | List reusable assets (this project first, then the global cache) for `--type`; no download, no mutation |
+| `--reuse <sha>` | Explicit opt-in: import one global-cache asset (by content sha/prefix, from `--candidates`) |
 | `--from`        | Freeze a local file or direct public URL (ingest)                                    |
 | `--for`         | Analyze a local image/video and add measured adjust suggestions (`grade` only)       |
 | `--local-only`  | Offline: skip every network provider (cache + local only)                            |
@@ -93,19 +93,26 @@ Read the list and judge semantic fit yourself — "upbeat tech launch" ≈ "ener
 
 **Trust guardrail — when unsure, resolve fresh.** A redundant download is cheap; shipping the wrong asset is not. Judge fit from description + prompt + type + duration/dims. For **brand/entity** assets, reuse a _global_ candidate only when the entity matches exactly — the global cache aggregates every project you have worked on, so a `--candidates` list can surface another client's brand mark and its prompt text. Never reuse a cross-project brand asset on a loose match.
 
-The deterministic floor still runs automatically: an identical (case/whitespace-insensitive) repeat auto-reuses with no `--candidates` step. `--candidates` is only for the semantic layer above that floor — and a fuzzy match is **never** auto-applied; reuse is always your explicit call. On a resolve that misses the floor and is about to fetch, media-use prints a one-line stderr hint when similar cached assets exist, pointing you back here.
+**Reuse is project-scoped by default.** The documented scope is this project's `.media/`: an identical (case/whitespace-insensitive) repeat of an intent already in the project auto-reuses with no `--candidates` step, and that is the only reuse you can count on. `--candidates` is for the semantic layer above that floor — and a fuzzy match is **never** auto-applied; reuse is always your explicit call. Anything from another project is explicit opt-in: list it with `--candidates`, then `--reuse <sha>`. On a resolve that misses the floor and is about to fetch, media-use prints a one-line stderr hint when similar cached assets exist, pointing you back here.
 
 ## How it works
 
-`resolve` runs an automatic floor, then falls through to fetching:
+`resolve` runs a project-first floor, then falls through to fetching:
 
 1. Check project `.media/manifest.jsonl` for a prompt match (case- and whitespace-insensitive) — auto-reuse
 2. Scan existing `assets/` directory for unregistered files that share a word with the need
-3. Check global cache `~/.media/` for a reusable asset matched on the same normalized prompt — auto-reuse
-4. Search via provider (HeyGen audio catalog, HeyGen asset search), or resolve color locally
-5. Freeze file to `.media/<type>/`, register in manifest, regenerate `index.md`, auto-promote to `~/.media/`
+3. Search via provider (HeyGen audio catalog, HeyGen asset search), or resolve color locally
+4. Freeze file to `.media/<type>/`, register in manifest, regenerate `index.md`
 
-Steps 1 and 3 are the **deterministic floor**: they only auto-reuse an exact-normalized match, never a fuzzy one. Semantic reuse ("close enough") is the agent's explicit call via [Reuse before you resolve](#reuse-before-you-resolve) — it never happens automatically. The agent gets back **one line**; candidates, scores, provenance stay on disk.
+Step 1 is the **deterministic floor**: it only auto-reuses an exact-normalized match inside the project, never a fuzzy one. Semantic reuse ("close enough") is the agent's explicit call via [Reuse before you resolve](#reuse-before-you-resolve) — it never happens automatically. The agent gets back **one line**; candidates, scores, provenance stay on disk.
+
+### Global cache: opt-in, with an upstream caveat
+
+The official CLI (`hyperframes@0.9.72`, unchanged by this bundle) additionally maintains a shared library at `~/.media/`: it auto-promotes fetched/ingested assets there and auto-imports a global record whose normalized prompt matches exactly, in any project. That cross-project step is **not** this bundle's default and never needs to be part of your flow; treat it as an upstream behaviour you cannot switch off per command — there is no `--no-global` or `--promote` flag.
+
+- **Project-only:** run with `HYPERFRAMES_MEDIA_HOME=<project dir>` (the official CLI reads it as the global library root), so promotion and any prompt-keyed import stay inside the project. Without it, the upstream CLI still writes the shared `~/.media/` library — this bundle cannot switch that off per command.
+- **Consent to global:** only after the person agrees, list `--candidates` and import with `--reuse <sha>`; verify with `resolve --candidates` that nothing unexpected appears.
+- Judge fit from the candidates list first: a global hit the CLI would import silently still deserves a look, because it came from another project.
 
 ## Stamping provenance when mounting a resolved video
 
@@ -147,6 +154,8 @@ icon_001   icon   -     200×200    .media/images/icon_001.png    rocket
 
 ## Cross-project reuse
 
-Assets are cached automatically on resolve. Every resolved/ingested asset is auto-promoted to the global cache at `~/.media/`, so subsequent resolves for the same (or near-identical) prompt, in any project, hit the cache with no re-download and no provider call.
+The reuse scope this bundle documents is **this project**. "Re-resolve" inside the same project is cheap: the project manifest match fires first, and a second render never depends on another project's folder.
 
-For a _semantically_ similar (not identical) need in another project, the exact-match floor won't fire — use [Reuse before you resolve](#reuse-before-you-resolve): `--candidates` lists the global assets, and `--reuse <sha>` imports the one you pick. This is how a track resolved in one project gets reused in the next when the wording differs.
+Moving an asset between projects is explicit opt-in: `--candidates` lists this project's assets first and any global ones after, and `--reuse <sha>` imports the one you pick into the project (self-contained render, recorded with `imported_from`). Never import a global asset — and never a brand/entity asset, whatever the match — unless the person asked for that reuse.
+
+Upstream caveat, verified on `hyperframes@0.9.72`: the official CLI still auto-promotes resolved assets to `~/.media/` and auto-imports a global record on an exact normalized-prompt match. This bundle cannot disable that per command; when the person wants a project-only library, set `HYPERFRAMES_MEDIA_HOME=<project dir>` so the global tier is the project itself.
