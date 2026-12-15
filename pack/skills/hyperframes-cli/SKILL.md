@@ -69,7 +69,29 @@ Every write is kept and can be undone. At the start of a turn, `npx hyperframes 
 | Hosted, no local Chrome or FFmpeg | `cloud render` (`references/cloud.md`) |
 | Your own AWS or GCP | `lambda render`, `cloudrun render` (`references/lambda.md`, `references/cloudrun.md`) |
 
-A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout (`HYPERFRAMES_RENDER_DETACHED=1`, its own group, output to a log) and wait with `until grep -qE 'Render (complete|failed)' render.log; do sleep 5; done`, never `pgrep -f`, which matches its own loop and waits until the tool times out.
+A 30 s film renders in a minute or two: run it in the foreground. Detach only a render longer than your tool's timeout (`HYPERFRAMES_RENDER_DETACHED=1`, its own group, output to a log) and wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout), then surface the exit status and the log tail:
+
+```sh
+HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o <out> > render.log 2>&1 &
+pid=$!
+deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
+while kill -0 "$pid" 2>/dev/null; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "render: still running after 1800s — killing pid $pid"
+    tail -n 40 render.log
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    exit 124
+  fi
+  sleep 5
+done
+wait "$pid"; status=$?
+tail -n 40 render.log
+[ "$status" -eq 0 ] || echo "render: failed with status $status"
+exit "$status"
+```
+
+Exit 124 means the deadline hit, not a render error; any other status is the render's own. Report that status and the tail instead of guessing from the log.
 
 After a verified render, offer one `feedback --rating` and a report for anything the person asked for that HyperFrames can't do; send either only when they ask (never on your own), and never when telemetry is off: `references/feedback.md`.
 

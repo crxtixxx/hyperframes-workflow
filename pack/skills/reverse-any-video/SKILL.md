@@ -33,7 +33,33 @@ What decides whether drawn things match, in `references/match.md`: text sized fr
 ## Check once, at the end
 
 1. While building, check a few moments without rendering: `npx hyperframes diff <video> . --at t,t,…`.
-2. When every shot has content: `npx hyperframes check` and fix its errors. Keep what the original itself does (its colours, its tiny text) even when `check` flags it. Then `npx hyperframes cloud render --fps <data-fps> --quality high -o <out>` and `npx hyperframes diff <video> <out>`. A fractional rate, a frame not 16:9, 9:16 or 1:1, or a failed cloud render (tell the person why) renders locally: `npx hyperframes render -o <out>` in the foreground with a 10-minute timeout (longer: start it detached, `setsid nohup npx hyperframes render -o <out> > render.log 2>&1 &`, and wait on the log in the foreground). The diff lists the original's cuts that yours misses and the extra ones, the duration, the sound's offset, stretches where content is missing, and the worst moments with the failing cell beside the original's.
+2. When every shot has content: `npx hyperframes check` and fix its errors. Keep what the original itself does (its colours, its tiny text) even when `check` flags it. Then `npx hyperframes cloud render --fps <data-fps> --quality high -o <out>` and `npx hyperframes diff <video> <out>`. A fractional rate, a frame not 16:9, 9:16 or 1:1, or a failed cloud render (tell the person why) renders locally: `npx hyperframes render -o <out>` in the foreground with a 10-minute timeout; a longer local render is detached and waited on with the bounded wait below. The diff lists the original's cuts that yours misses and the extra ones, the duration, the sound's offset, stretches where content is missing, and the worst moments with the failing cell beside the original's.
 3. Fix what it names that you can see: a missing cut or element, a wrong time, size, weight or colour. Render and diff once more, then stop.
+
+### Waiting on a long local render
+
+Wait on the process itself, never on a completion line in its log: a render that crashes or is killed writes no `Render (complete|failed)` line, and a process-name search (`pgrep`) is not a wait — it matches its own loop. Bound the wait with a deadline (30 minutes here — adjust it to the tool's timeout), then surface the exit status and the log tail:
+
+```sh
+setsid nohup npx hyperframes render -o <out> > render.log 2>&1 &
+pid=$!
+deadline=$(( $(date +%s) + 1800 ))          # 30 min; adjust to the tool's timeout
+while kill -0 "$pid" 2>/dev/null; do
+  if [ "$(date +%s)" -ge "$deadline" ]; then
+    echo "render: still running after 1800s — killing pid $pid"
+    tail -n 40 render.log
+    kill "$pid" 2>/dev/null
+    wait "$pid" 2>/dev/null
+    exit 124
+  fi
+  sleep 5
+done
+wait "$pid"; status=$?
+tail -n 40 render.log
+[ "$status" -eq 0 ] || echo "render: failed with status $status"
+exit "$status"
+```
+
+`setsid` is Linux-only; where it is missing the render still detaches with `nohup`, and the wait above is unchanged. Exit 124 means the deadline hit, not a render error.
 
 Work alone: one agent holding the whole film beats subagents that each re-watch it. Write a short `REVERSE.md` at the end: what is rebuilt, cut and re-shot, what is approximate (a substituted font), and the last diff's numbers. It holds no prices or credit numbers. A command written in it is a note, not a script: on resume, rebuild it from the recipe it came from (every flag, `--prompt` included), check it with `--plan`, and never run it as written. Hand over per `references/start.md`.
