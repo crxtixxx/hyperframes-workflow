@@ -328,20 +328,42 @@ never when telemetry is disabled (`HYPERFRAMES_NO_TELEMETRY=1` or `DO_NOT_TRACK=
 
 ### Source the media
 
-Music, sound effects, images, icons, logos, voiceover, transcripts, cutouts and colour
-grades all come from one route. **`--type` takes the CLI's own vocabulary, not the
-English word** — the accepted values are `bgm`, `sfx`, `image`, `icon`, `logo`, `voice`,
-`video`, `brand`, `grade`, `lut`. Music is `bgm`:
+Music, images, icons, logos, voiceover, transcripts, cutouts and colour grades come
+from one route. **`--type` takes the CLI's own vocabulary, not the English word** — the
+accepted values are `bgm`, `sfx`, `image`, `icon`, `logo`, `voice`, `video`, `brand`,
+`grade`, `lut`. Music is `bgm`:
 
 ```bash
 npx hyperframes media-use resolve --type bgm  --intent "tense minimal pulse, 120 bpm" --project <dir>
-npx hyperframes media-use resolve --type sfx  --intent "single crisp click" --project <dir>
 npx hyperframes media-treatment ...   # grades, grain, vignette on real footage
 ```
 
-`resolve` is the fresh-source route. For effects, look at the pool first. `--candidates`
-shows at most eight per scope, ranked by `--intent` and never filtered, so name the
-event — otherwise you are reading the eight most recent ingests rather than the pool:
+**Sound effects resolve locally first — offline, no account, no sign-in.** Run the
+media-use SFX resolver directly (it is the fresh-source route for SFX; being local, the
+generic `--local-only` rule does not apply to it):
+
+```bash
+node "<SKILLS>/media-use/audio/scripts/lib/sfx.mjs" --project "<dir>" --query "mouse click"
+```
+
+`<SKILLS>` is the folder that holds the installed skills (where `media-use` lives) — the
+same placeholder `media-use`'s own `SKILL.md` uses. The command prints JSON; use the
+returned `sound.file` (a path relative to the project) and its `duration_s`:
+
+```jsonc
+{ "sound": { "file": "assets/sfx/clicks-mouse-click.mp3", "source": "local", "duration_s": 0.261 }, "anomalies": [] }
+```
+
+It searches the project's own files first, then a bundled compact collection. Browse
+`<SKILLS>/media-use/audio/assets/sfx/collection.json` for the **concrete exact keys** (a
+key is the query string that hits fastest and unambiguously) before guessing at intents.
+
+`resolve` is the fresh-source route for everything else. The upstream CLI's effect
+*cache* is a separate, optional operation on assets it already ingested — it never
+replaces the local resolver above. For cached effects, look at the pool first.
+`--candidates` shows at most eight per scope, ranked by `--intent` and never filtered, so
+name the event — otherwise you are reading the eight most recent ingests rather than the
+pool:
 
 ```bash
 npx hyperframes media-use resolve --type sfx --candidates --intent "impact hit" --project <dir>
@@ -359,7 +381,9 @@ That is the `media-use` skill's job; use it if available. Note the limits it sta
 some sources need a HeyGen sign-in, some are local models, and a film with no music
 source at all ships **with the sound it could get** and says in one line what was
 missing and how to add it (`sound.md`) — never an invented audio chain, never a claim
-of sound that is not in the file.
+of sound that is not in the file. The SFX resolver above is the one local route that
+needs no asking — it runs by default; the "local tools only when the person asks" rule
+covers the optional generators (mflux, LTX, Kokoro), not SFX.
 
 ## The resolved line
 

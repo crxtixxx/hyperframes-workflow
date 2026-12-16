@@ -1,0 +1,626 @@
+{
+  "buildup-bass-drop-buildup": {
+    "file": "buildup-bass-drop-buildup.mp3",
+    "duration": 3.721,
+    "category": "buildup",
+    "name": "Bass drop Buildup"
+  },
+  "buildup-buildup-1": {
+    "file": "buildup-buildup-1.mp3",
+    "duration": 2.928,
+    "category": "buildup",
+    "name": "Buildup [1]"
+  },
+  "buildup-buildup-2": {
+    "file": "buildup-buildup-2.mp3",
+    "duration": 2.543,
+    "category": "buildup",
+    "name": "Buildup [2]"
+  },
+  "buildup-buildup-3": {
+    "file": "buildup-buildup-3.mp3",
+    "duration": 1.8,
+    "category": "buildup",
+    "name": "Buildup [3]"
+  },
+  "buildup-buildup-4": {
+    "file": "buildup-buildup-4.mp3",
+    "duration": 2.712,
+    "category": "buildup",
+    "name": "Buildup [4]"
+  },
+  "buildup-hud-tracking": {
+    "file": "buildup-hud-tracking.mp3",
+    "duration": 1.656,
+    "category": "buildup",
+    "name": "Hud Tracking"
+  },
+  "buildup-shing-drop": {
+    "file": "buildup-shing-drop.mp3",
+    "duration": 5.857,
+    "category": "buildup",
+    "name": "Shing Drop"
+  },
+  "clicks-click-for-grid-1": {
+    "file": "clicks-click-for-grid-1.mp3",
+    "duration": 0.146,
+    "category": "clicks",
+    "name": "Click for Grid 1"
+  },
+  "clicks-click-for-grid-2": {
+    "file": "clicks-click-for-grid-2.mp3",
+    "duration": 0.117,
+    "category": "clicks",
+    "name": "Click for Grid 2"
+  },
+  "clicks-data-ui": {
+    "file": "clicks-data-ui.mp3",
+    "duration": 0.261,
+    "category": "clicks",
+    "name": "Data UI"
+  },
+  "clicks-mouse-click": {
+    "file": "clicks-mouse-click.mp3",
+    "duration": 0.261,
+    "category": "clicks",
+    "name": "Mouse Click"
+  },
+  "clicks-pop-up": {
+    "file": "clicks-pop-up.mp3",
+    "duration": 0.444,
+    "category": "clicks",
+    "name": "Pop Up"
+  },
+  "clicks-shutter-clicks-for-grid": {
+    "file": "clicks-shutter-clicks-for-grid.mp3",
+    "duration": 0.753,
+    "category": "clicks",
+    "name": "Shutter Clicks for Grid"
+  },
+  "impacts-impact-1": {
+    "file": "impacts-impact-1.mp3",
+    "duration": 5.866,
+    "category": "impacts",
+    "name": "Impact_1"
+  },
+  "impacts-impact-2": {
+    "file": "impacts-impact-2.mp3",
+    "duration": 5.531,
+    "category": "impacts",
+    "name": "Impact_2"
+  },
+  "impacts-impact-3": {
+    "file": "impacts-impact-3.mp3",
+    "duration": 6.544,
+    "category": "impacts",
+    "name": "Impact_3"
+  },
+  "impacts-impact-4": {
+    "file": "impacts-impact-4.mp3",
+    "duration": 4.367,
+    "category": "impacts",
+    "name": "Impact_4"
+  },
+  "impacts-impact-5": {
+    "file": "impacts-impact-5.mp3",
+    "duration": 9.56,
+    "category": "impacts",
+    "name": "Impact_5"
+  },
+  "impacts-impact-6": {
+    "file": "impacts-impact-6.mp3",
+    "duration": 6.914,
+    "category": "impacts",
+    "name": "Impact_6"
+  },
+  "impacts-impact-8": {
+    "file": "impacts-impact-8.mp3",
+    "duration": 12.0,
+    "category": "impacts",
+    "name": "Impact_8"
+  },
+  "impacts-impact-9": {
+    "file": "impacts-impact-9.mp3",
+    "duration": 4.568,
+    "category": "impacts",
+    "name": "Impact_9"
+  },
+  "misc-apple-pay": {
+    "file": "misc-apple-pay.mp3",
+    "duration": 1.593,
+    "category": "misc",
+    "name": "Apple Pay"
+  },
+  "misc-camera-flash": {
+    "file": "misc-camera-flash.mp3",
+    "duration": 6.107,
+    "category": "misc",
+    "name": "Camera Flash"
+  },
+  "misc-fire-burning": {
+    "file": "misc-fire-burning.mp3",
+    "duration": 7.314,
+    "category": "misc",
+    "name": "Fire Burning"
+  },
+  "misc-glitch-sfx-1": {
+    "file": "misc-glitch-sfx-1.mp3",
+    "duration": 5.052,
+    "category": "misc",
+    "name": "Glitch SFX 1"
+  },
+  "misc-glitch-sfx-2": {
+    "file": "misc-glitch-sfx-2.mp3",
+    "duration": 0.253,
+    "category": "misc",
+    "name": "Glitch SFX 2"
+  },
+  "misc-heartbeat": {
+    "file": "misc-heartbeat.mp3",
+    "duration": 15.488,
+    "category": "misc",
+    "name": "Heartbeat"
+  },
+  "misc-laughing": {
+    "file": "misc-laughing.mp3",
+    "duration": 1.643,
+    "category": "misc",
+    "name": "Laughing"
+  },
+  "misc-lightning-strike-1": {
+    "file": "misc-lightning-strike-1.mp3",
+    "duration": 13.003,
+    "category": "misc",
+    "name": "Lightning Strike 1"
+  },
+  "misc-lightning-strike-2": {
+    "file": "misc-lightning-strike-2.mp3",
+    "duration": 12.279,
+    "category": "misc",
+    "name": "Lightning Strike 2"
+  },
+  "misc-maxis-high-quality-glicth-sfx": {
+    "file": "misc-maxis-high-quality-glicth-sfx.mp3",
+    "duration": 19.392,
+    "category": "misc",
+    "name": "Maxis high quality glicth sfx"
+  },
+  "misc-thunder-opener": {
+    "file": "misc-thunder-opener.mp3",
+    "duration": 2.304,
+    "category": "misc",
+    "name": "Thunder opener"
+  },
+  "misc-thunder-strike": {
+    "file": "misc-thunder-strike.mp3",
+    "duration": 7.082,
+    "category": "misc",
+    "name": "Thunder Strike"
+  },
+  "misc-victory-royale-reverb": {
+    "file": "misc-victory-royale-reverb.mp3",
+    "duration": 9.343,
+    "category": "misc",
+    "name": "Victory Royale (Reverb)"
+  },
+  "misc-wormhole-sound": {
+    "file": "misc-wormhole-sound.mp3",
+    "duration": 7.407,
+    "category": "misc",
+    "name": "Wormhole Sound"
+  },
+  "risers-camera-charge": {
+    "file": "risers-camera-charge.mp3",
+    "duration": 1.365,
+    "category": "risers",
+    "name": "Camera Charge"
+  },
+  "risers-camera-charging": {
+    "file": "risers-camera-charging.mp3",
+    "duration": 3.37,
+    "category": "risers",
+    "name": "Camera Charging"
+  },
+  "risers-drum-roll": {
+    "file": "risers-drum-roll.mp3",
+    "duration": 1.536,
+    "category": "risers",
+    "name": "Drum Roll"
+  },
+  "risers-glass-shine": {
+    "file": "risers-glass-shine.mp3",
+    "duration": 0.96,
+    "category": "risers",
+    "name": "Glass Shine"
+  },
+  "risers-inertia-ramp": {
+    "file": "risers-inertia-ramp.mp3",
+    "duration": 1.771,
+    "category": "risers",
+    "name": "Inertia Ramp"
+  },
+  "risers-low-rise": {
+    "file": "risers-low-rise.mp3",
+    "duration": 1.024,
+    "category": "risers",
+    "name": "Low Rise"
+  },
+  "risers-metallic-riser": {
+    "file": "risers-metallic-riser.mp3",
+    "duration": 2.09,
+    "category": "risers",
+    "name": "Metallic Riser"
+  },
+  "risers-metallic-riser-2": {
+    "file": "risers-metallic-riser-2.mp3",
+    "duration": 2.432,
+    "category": "risers",
+    "name": "Metallic Riser"
+  },
+  "risers-page-flip": {
+    "file": "risers-page-flip.mp3",
+    "duration": 1.707,
+    "category": "risers",
+    "name": "Page Flip"
+  },
+  "risers-riser-1": {
+    "file": "risers-riser-1.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 1"
+  },
+  "risers-riser-1-with-ending": {
+    "file": "risers-riser-1-with-ending.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 1 with ending"
+  },
+  "risers-riser-2": {
+    "file": "risers-riser-2.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 2"
+  },
+  "risers-riser-2-with-ending": {
+    "file": "risers-riser-2-with-ending.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 2 with ending"
+  },
+  "risers-riser-3": {
+    "file": "risers-riser-3.mp3",
+    "duration": 4.154,
+    "category": "risers",
+    "name": "Riser 3"
+  },
+  "risers-riser-3-with-ending": {
+    "file": "risers-riser-3-with-ending.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 3 with ending"
+  },
+  "risers-riser-4": {
+    "file": "risers-riser-4.mp3",
+    "duration": 4.154,
+    "category": "risers",
+    "name": "Riser 4"
+  },
+  "risers-riser-4-with-ending": {
+    "file": "risers-riser-4-with-ending.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 4 with ending"
+  },
+  "risers-riser-5": {
+    "file": "risers-riser-5.mp3",
+    "duration": 4.154,
+    "category": "risers",
+    "name": "Riser 5"
+  },
+  "risers-riser-5-with-ending": {
+    "file": "risers-riser-5-with-ending.mp3",
+    "duration": 5.538,
+    "category": "risers",
+    "name": "Riser 5 with ending"
+  },
+  "stutters-ratchet": {
+    "file": "stutters-ratchet.mp3",
+    "duration": 0.366,
+    "category": "stutters",
+    "name": "Ratchet"
+  },
+  "stutters-stutter": {
+    "file": "stutters-stutter.mp3",
+    "duration": 1.071,
+    "category": "stutters",
+    "name": "Stutter"
+  },
+  "stutters-stutter-sfx": {
+    "file": "stutters-stutter-sfx.mp3",
+    "duration": 0.283,
+    "category": "stutters",
+    "name": "stutter sfx"
+  },
+  "weapons-assault-rifle-edited-one-shot": {
+    "file": "weapons-assault-rifle-edited-one-shot.mp3",
+    "duration": 4.101,
+    "category": "weapons",
+    "name": "Assault Rifle (Edited One Shot)"
+  },
+  "weapons-assault-rifle-full-magazine": {
+    "file": "weapons-assault-rifle-full-magazine.mp3",
+    "duration": 6.922,
+    "category": "weapons",
+    "name": "Assault Rifle (FULL MAGAZINE)"
+  },
+  "weapons-crisp-pump-kill": {
+    "file": "weapons-crisp-pump-kill.mp3",
+    "duration": 1.134,
+    "category": "weapons",
+    "name": "Crisp Pump Kill"
+  },
+  "weapons-dignal-bass-swoosh": {
+    "file": "weapons-dignal-bass-swoosh.mp3",
+    "duration": 1.646,
+    "category": "weapons",
+    "name": "Dignal Bass Swoosh"
+  },
+  "weapons-headshot": {
+    "file": "weapons-headshot.mp3",
+    "duration": 2.064,
+    "category": "weapons",
+    "name": "Headshot"
+  },
+  "weapons-knockdown-hit": {
+    "file": "weapons-knockdown-hit.mp3",
+    "duration": 1.44,
+    "category": "weapons",
+    "name": "Knockdown Hit"
+  },
+  "weapons-pullout-edited": {
+    "file": "weapons-pullout-edited.mp3",
+    "duration": 1.19,
+    "category": "weapons",
+    "name": "Pullout (Edited)"
+  },
+  "weapons-pump": {
+    "file": "weapons-pump.mp3",
+    "duration": 2.664,
+    "category": "weapons",
+    "name": "PUMP"
+  },
+  "weapons-pump-buildup": {
+    "file": "weapons-pump-buildup.mp3",
+    "duration": 5.544,
+    "category": "weapons",
+    "name": "Pump Buildup"
+  },
+  "weapons-pump-edit1": {
+    "file": "weapons-pump-edit1.mp3",
+    "duration": 9.476,
+    "category": "weapons",
+    "name": "Pump (Edit1)"
+  },
+  "weapons-pump-edit2": {
+    "file": "weapons-pump-edit2.mp3",
+    "duration": 4.848,
+    "category": "weapons",
+    "name": "Pump (Edit2)"
+  },
+  "weapons-pump-edit3": {
+    "file": "weapons-pump-edit3.mp3",
+    "duration": 4.619,
+    "category": "weapons",
+    "name": "Pump (Edit3)"
+  },
+  "weapons-pump-edit4": {
+    "file": "weapons-pump-edit4.mp3",
+    "duration": 3.762,
+    "category": "weapons",
+    "name": "Pump (Edit4)"
+  },
+  "weapons-pump-edit5": {
+    "file": "weapons-pump-edit5.mp3",
+    "duration": 3.19,
+    "category": "weapons",
+    "name": "Pump (Edit5)"
+  },
+  "weapons-pump-edit6": {
+    "file": "weapons-pump-edit6.mp3",
+    "duration": 3.19,
+    "category": "weapons",
+    "name": "Pump (Edit6)"
+  },
+  "weapons-pump-muffled": {
+    "file": "weapons-pump-muffled.mp3",
+    "duration": 1.368,
+    "category": "weapons",
+    "name": "Pump (Muffled)"
+  },
+  "weapons-pump-spixy-classic": {
+    "file": "weapons-pump-spixy-classic.mp3",
+    "duration": 1.489,
+    "category": "weapons",
+    "name": "Pump (Spixy Classic)"
+  },
+  "weapons-scar-edited-one-shot": {
+    "file": "weapons-scar-edited-one-shot.mp3",
+    "duration": 3.384,
+    "category": "weapons",
+    "name": "Scar (Edited One Shot)"
+  },
+  "weapons-scar-full-magazine": {
+    "file": "weapons-scar-full-magazine.mp3",
+    "duration": 5.904,
+    "category": "weapons",
+    "name": "Scar (FULL MAGAZINE)"
+  },
+  "weapons-spaz-hs": {
+    "file": "weapons-spaz-hs.mp3",
+    "duration": 3.901,
+    "category": "weapons",
+    "name": "Spaz (HS)"
+  },
+  "weapons-spaz-pull-out": {
+    "file": "weapons-spaz-pull-out.mp3",
+    "duration": 0.72,
+    "category": "weapons",
+    "name": "Spaz Pull Out"
+  },
+  "weapons-striker-headshot": {
+    "file": "weapons-striker-headshot.mp3",
+    "duration": 2.75,
+    "category": "weapons",
+    "name": "Striker Headshot"
+  },
+  "weapons-wavy-shotgun-pullout": {
+    "file": "weapons-wavy-shotgun-pullout.mp3",
+    "duration": 6.16,
+    "category": "weapons",
+    "name": "Wavy Shotgun Pullout"
+  },
+  "whooshes-aggresive-woosh": {
+    "file": "whooshes-aggresive-woosh.mp3",
+    "duration": 10.75,
+    "category": "whooshes",
+    "name": "Aggresive Woosh"
+  },
+  "whooshes-bass-drop": {
+    "file": "whooshes-bass-drop.mp3",
+    "duration": 2.795,
+    "category": "whooshes",
+    "name": "Bass Drop"
+  },
+  "whooshes-breath-whoosh": {
+    "file": "whooshes-breath-whoosh.mp3",
+    "duration": 2.847,
+    "category": "whooshes",
+    "name": "Breath Whoosh"
+  },
+  "whooshes-buildup-swoosh": {
+    "file": "whooshes-buildup-swoosh.mp3",
+    "duration": 2.448,
+    "category": "whooshes",
+    "name": "Buildup Swoosh"
+  },
+  "whooshes-cinem-wave-swoosh": {
+    "file": "whooshes-cinem-wave-swoosh.mp3",
+    "duration": 11.372,
+    "category": "whooshes",
+    "name": "Cinem Wave Swoosh"
+  },
+  "whooshes-cinematic-whoosh": {
+    "file": "whooshes-cinematic-whoosh.mp3",
+    "duration": 4.0,
+    "category": "whooshes",
+    "name": "Cinematic Whoosh"
+  },
+  "whooshes-clean-whoosh": {
+    "file": "whooshes-clean-whoosh.mp3",
+    "duration": 0.704,
+    "category": "whooshes",
+    "name": "Clean whoosh"
+  },
+  "whooshes-deep-woosh": {
+    "file": "whooshes-deep-woosh.mp3",
+    "duration": 4.529,
+    "category": "whooshes",
+    "name": "Deep Woosh"
+  },
+  "whooshes-drum-woosh": {
+    "file": "whooshes-drum-woosh.mp3",
+    "duration": 3.4,
+    "category": "whooshes",
+    "name": "Drum Woosh"
+  },
+  "whooshes-fast-main-swoosh": {
+    "file": "whooshes-fast-main-swoosh.mp3",
+    "duration": 0.433,
+    "category": "whooshes",
+    "name": "fast main swoosh"
+  },
+  "whooshes-main-swoosh": {
+    "file": "whooshes-main-swoosh.mp3",
+    "duration": 1.368,
+    "category": "whooshes",
+    "name": "Main Swoosh"
+  },
+  "whooshes-main-swoosh2": {
+    "file": "whooshes-main-swoosh2.mp3",
+    "duration": 1.646,
+    "category": "whooshes",
+    "name": "Main Swoosh2"
+  },
+  "whooshes-slice-woosh": {
+    "file": "whooshes-slice-woosh.mp3",
+    "duration": 1.304,
+    "category": "whooshes",
+    "name": "Slice Woosh"
+  },
+  "whooshes-smooth-woosh": {
+    "file": "whooshes-smooth-woosh.mp3",
+    "duration": 12.75,
+    "category": "whooshes",
+    "name": "Smooth Woosh"
+  },
+  "whooshes-stutter-whoosh": {
+    "file": "whooshes-stutter-whoosh.mp3",
+    "duration": 0.998,
+    "category": "whooshes",
+    "name": "Stutter Whoosh"
+  },
+  "whooshes-thunder-sound-effect": {
+    "file": "whooshes-thunder-sound-effect.mp3",
+    "duration": 12.864,
+    "category": "whooshes",
+    "name": "Thunder Sound Effect"
+  },
+  "whooshes-trail-swoosh": {
+    "file": "whooshes-trail-swoosh.mp3",
+    "duration": 4.44,
+    "category": "whooshes",
+    "name": "Trail Swoosh"
+  },
+  "whooshes-transition-woosh": {
+    "file": "whooshes-transition-woosh.mp3",
+    "duration": 0.784,
+    "category": "whooshes",
+    "name": "Transition Woosh"
+  },
+  "whooshes-whoosh": {
+    "file": "whooshes-whoosh.mp3",
+    "duration": 1.176,
+    "category": "whooshes",
+    "name": "Whoosh"
+  },
+  "whooshes-whoosh-fly-by-1-1": {
+    "file": "whooshes-whoosh-fly-by-1-1.mp3",
+    "duration": 0.679,
+    "category": "whooshes",
+    "name": "Whoosh Fly By 1 1"
+  },
+  "whooshes-whoosh-fly-by-1-2": {
+    "file": "whooshes-whoosh-fly-by-1-2.mp3",
+    "duration": 1.176,
+    "category": "whooshes",
+    "name": "Whoosh Fly By 1 2"
+  },
+  "whooshes-whoosh-fly-by-1-3": {
+    "file": "whooshes-whoosh-fly-by-1-3.mp3",
+    "duration": 1.802,
+    "category": "whooshes",
+    "name": "Whoosh Fly By 1 3"
+  },
+  "whooshes-whoosh-impact": {
+    "file": "whooshes-whoosh-impact.mp3",
+    "duration": 5.172,
+    "category": "whooshes",
+    "name": "Whoosh Impact"
+  },
+  "whooshes-wind-ambience-1": {
+    "file": "whooshes-wind-ambience-1.mp3",
+    "duration": 9.865,
+    "category": "whooshes",
+    "name": "Wind Ambience 1"
+  }
+}

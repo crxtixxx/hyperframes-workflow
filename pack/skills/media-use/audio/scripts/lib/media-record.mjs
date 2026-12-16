@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { AGENT_SOURCES, latestRecordFor, recordInPlace } from "../../../scripts/lib/manifest.mjs";
 import { regenerateIndex } from "../../../scripts/lib/index-gen.mjs";
@@ -17,12 +17,16 @@ export function agentWritePath(
   if (!isPlainProjectPath(hyperframesDir, dirname(rel))) {
     throw new Error(`${dirname(rel)} leads outside the project folder; nothing was written there`);
   }
-  const free = (path) =>
-    !taken.has(path) &&
-    !lstatSync(join(hyperframesDir, path), { throwIfNoEntry: false })?.isSymbolicLink() &&
-    (!existsSync(join(hyperframesDir, path)) ||
-      reusable(path) ||
-      AGENT_SOURCES.includes(latestRecordFor(hyperframesDir, path)?.source));
+  const free = (path) => {
+    if (taken.has(path)) return false;
+    const stat = lstatSync(join(hyperframesDir, path), { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) return false;
+    // A directory (or any non-regular node) at the path is never a free file
+    // slot: number past it rather than trying to write over it.
+    if (stat && !stat.isFile()) return false;
+    if (!stat) return true; // absent
+    return reusable(path) || AGENT_SOURCES.includes(latestRecordFor(hyperframesDir, path)?.source);
+  };
   if (free(rel)) return rel;
   const ext = extname(rel);
   const stem = rel.slice(0, rel.length - ext.length);
@@ -61,12 +65,30 @@ export function voicePaths(hyperframesDir, lines, anomalies) {
   return paths;
 }
 
-// A cue's source as the manifest records it, and who provided it. A source missing here records as the person's
-// file, so every rerun would write a numbered copy beside it.
+// A cue's source as the manifest records it, and who provided it. `project` is a
+// file the person already has, so it is recorded as theirs ("user"), never an
+// engine source — a later run then leaves it untouched. A source missing here
+// records as the person's file, so every rerun would write a numbered copy beside it.
 const SFX_SOURCES = {
   openverse: { source: "search", provider: "openverse.audio" },
   local: { source: "bundled", provider: "bundled.sfx" },
+  project: { source: "user", provider: "project.sfx" },
 };
+
+// The SFX cues one run resolved, each as the project's media manifest records it.
+export function sfxAssets(sfx) {
+  return [...new Map(sfx.map((entry) => [entry.file, entry])).values()].map((cue) => {
+    const { source, provider } = SFX_SOURCES[cue.source];
+    return {
+      path: cue.file,
+      type: "sfx",
+      source,
+      intent: cue.name,
+      duration: cue.duration_s,
+      provider,
+    };
+  });
+}
 
 // The files one engine run wrote, each with how it was made, for the project's media manifest.
 export function writtenAssets({ only, lines, voices, ttsProvider, bgm, bgmFields, sfx }) {
@@ -94,19 +116,7 @@ export function writtenAssets({ only, lines, voices, ttsProvider, bgm, bgmFields
       provider: bgmFields.bgm_provider,
     });
   }
-  if (only.has("sfx")) {
-    for (const cue of new Map(sfx.map((entry) => [entry.file, entry])).values()) {
-      const { source, provider } = SFX_SOURCES[cue.source];
-      assets.push({
-        path: cue.file,
-        type: "sfx",
-        source,
-        intent: cue.name,
-        duration: cue.duration_s,
-        provider,
-      });
-    }
-  }
+  if (only.has("sfx")) assets.push(...sfxAssets(sfx));
   return assets;
 }
 

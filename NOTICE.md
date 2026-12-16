@@ -27,17 +27,25 @@ The following upstream files are intentionally modified in this bundle:
   upstream PostHog client key and telemetry collection/identity code are not
   included. The official HyperFrames CLI itself is unchanged.
 - `skills/media-use/audio/scripts/lib/sfx.mjs`,
+  `skills/media-use/audio/scripts/lib/media-record.mjs`,
   `skills/media-use/audio/scripts/lib/openverse.mjs`,
   `skills/media-use/audio/scripts/audio.mjs`,
   `skills/media-use/audio/references/sfx.md`,
   `skills/media-use/references/resolve.md`,
-  `skills/media-use/references/setup-providers.md`, and
-  `skills/media-use/SKILL.md`: the standalone MP3 library is omitted; the SFX
-  provider row and all diagnostics now direct stocked/offline SFX use to the
-  separately acquired official CLI. `sfx.mjs` detects once, from the
-  filesystem, whether any manifest-backed audio exists (a custom `--sfx-lib`
-  still works) and routes unresolved cues to the missing-stock diagnostic
-  without listing unavailable files.
+  `skills/media-use/references/audio.md`,
+  `skills/media-use/references/setup-providers.md`,
+  `skills/media-use/SKILL.md`, and
+  `skills/hyperframes-designer/references/preflight.md`: SFX resolution now runs
+  project files first (`assets/sfx`, `sfx`, `.media/sfx`, recursively), then a
+  bundled compact collection (`audio/assets/sfx/collection.json` +
+  `collection/`), then Openverse, then the stock manifest. A project file is
+  referenced in place and recorded as the person's own, never copied or
+  overwritten, and an engine-made output never shadows a later query. `sfx.mjs`
+  gains a guarded direct CLI and a `project` provenance source;
+  `media-record.mjs` maps it. These docs direct agents to that local SFX
+  resolver first. The upstream Pixabay MP3 library is still omitted, and the
+  larger stocked/offline library remains available only through the separately
+  acquired official CLI.
 - `skills/media-use/references/meta.md` and
   `skills/media-use/references/telemetry-dashboard.md`: corrected to state that
   this bundle's helper emits no telemetry, and to distinguish the unchanged
@@ -84,10 +92,14 @@ Other source files are from the identified upstream revision, subject to the
 filters below. This release intentionally omits upstream `*.test.*` and
 `*_test.py` files, Apple `.DS_Store` metadata, `.gitignore` files, environment
 files, and all standalone `media-use/audio/assets/sfx/*.mp3` files. It also
-omits the accompanying Pixabay `CREDITS.md`: none of those sound recordings is
-redistributed in this pack. The manifest is retained as metadata for a clear
-missing-audio diagnostic. The user's designer examples, renders, and private
-research archive are not included.
+omits the accompanying Pixabay `CREDITS.md`: none of those upstream sound
+recordings is redistributed in this pack. In place of that library this fork
+bundles its own compact curated SFX collection
+(`skills/media-use/audio/assets/sfx/collection.json` and `collection/`), drawn
+from the maintainer's personal recordings, not the upstream library; it is a
+separate selection, not the upstream Pixabay set. The upstream manifest is
+retained as metadata for a clear missing-audio diagnostic. The user's designer
+examples, renders, and private research archive are not included.
 
 ## Third-party materials and dependencies
 

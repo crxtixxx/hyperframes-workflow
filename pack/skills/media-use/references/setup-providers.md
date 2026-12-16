@@ -22,8 +22,9 @@ A host app can give media-use HeyGen access of its own by setting
 accepts) and, for a loopback gateway, `HEYGEN_ALLOW_HTTP=1`. The gateway adds
 the host's key, so it never enters the agent's environment, and every
 call is charged to that key's API credits. The `heygen` CLI honours the same
-variables, so `resolve` (bgm/sfx/image/icon/voice/avatar-video) and the audio
-engine's TTS all go through the host. With host access, skip CLI install and
+variables, so `resolve` (bgm/image/icon/voice/avatar-video) and the audio
+engine's TTS all go through the host. SFX are the exception: they resolve
+locally first and never need a host call. With host access, skip CLI install and
 sign-in, prefer the host's own HeyGen tools where it has them, never fall back
 to a local or third-party generator on your own, and relay a refused call's
 message (for example "add a key in Settings > Account") as written.
@@ -32,8 +33,8 @@ message (for example "add a key in Settings > Account") as written.
 
 HyperFrames selects the credential for its HeyGen media helpers. Install
 `heygen` and sign in with `hyperframes auth login` before resolving
-bgm/sfx/image/icon/voice/avatar-video; music and sound effects from
-a host app's own tools need none of it. Local tools are opt-in
+bgm/image/icon/voice/avatar-video; SFX resolve locally and need none of it, and
+music from a host app's own tools needs none of it either. Local tools are opt-in
 alternatives where they exist: mflux for image, Kokoro for voice, Parakeet for
 transcription, and LTX for local video generation. `resolve` spec-checks
 AVAILABLE RAM for those local ladders inside the CLI (the image tiers are listed
@@ -42,7 +43,7 @@ in `references/operations.md`).
 | Type      | Provider / path                                                                                                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | bgm       | heygen catalog HyperFrames-authenticated path; a host app's own music tools come first                                                                                                       |
-| sfx       | Openverse (CC0 / CC BY, no account); this sanitized bundle omits stock files, so acquire the official CLI separately for stocked/offline SFX                                                |
+| sfx       | your project's own files, then the bundled compact collection; Openverse (CC0 / CC BY, no account) fallback — the larger stocked/offline library needs the separately acquired official CLI                                                                |
 | image     | heygen search HyperFrames-authenticated path; optional local mflux; codex `image_gen` upsell                                                                                                 |
 | voice     | heygen tts HyperFrames-authenticated path; optional local **Kokoro** (free, on-device)                                                                                                       |
 | icon      | heygen asset search HyperFrames-authenticated path                                                                                                                                           |

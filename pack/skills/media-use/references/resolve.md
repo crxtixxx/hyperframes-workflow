@@ -6,6 +6,23 @@ npx hyperframes media-use resolve --type <type> --intent "<description>" --proje
 
 Returns one line: `resolved <id> → <path> (<type>, <metadata>)`
 
+## Sound effects: local resolver first
+
+SFX resolve locally, offline, with no account. Reach for the media-use resolver
+directly before the generic `resolve` below:
+
+```bash
+node "<SKILLS>/media-use/audio/scripts/lib/sfx.mjs" --project "<dir>" --query "mouse click"
+```
+
+`<SKILLS>` is the folder holding the installed skills (where `media-use` lives). It
+prints JSON; use `sound.file` (relative to the project) and `duration_s`. It searches
+the project's own files (`assets/sfx`, `sfx`, `.media/sfx`) first, then the bundled
+compact collection (`media-use/audio/assets/sfx/collection.json` — browse it for
+concrete exact keys), then Openverse. A miss is an anomaly, never a failure. The
+generic `resolve --type sfx` below only reaches the upstream CLI's larger
+stocked/offline library; it is optional, not the default route.
+
 A weak match is still returned, with a `media-use: low-confidence match` line on stderr and a `match` object in `--json` output: `{score, min_score, low_confidence}` for a HeyGen sound under 0.5, or `{matched_words, intent_words, low_confidence, resolved_for?}` for a project file found by its name. Listen to a low-confidence sound before placing it, or resolve again with other words. A sound effect nothing matches fails with `no sound effect matched`, naming the min score the search used.
 
 ## Types
@@ -13,7 +30,7 @@ A weak match is still returned, with a `media-use: low-confidence match` line on
 | Type    | What it finds                    | Provider / cascade                                           |
 | ------- | -------------------------------- | ------------------------------------------------------------ |
 | `bgm`   | Background music                 | HeyGen audio catalog (10k+ tracks)                           |
-| `sfx`   | Sound effects                    | Openverse (CC0 / CC BY); stocked offline files require the separately acquired official CLI |
+| `sfx`   | Sound effects                    | Local resolver first (project → bundled collection → Openverse); larger stocked library via the official CLI |
 | `image` | Photos, backgrounds              | HeyGen asset search (75k+ vectors)                           |
 | `icon`  | Icons, symbols                   | HeyGen asset search (type=icon)                              |
 | `logo`  | Official brand marks             | theSVG → GitHub org avatar → domain favicon                  |
@@ -28,9 +45,9 @@ A weak match is still returned, with a `media-use: low-confidence match` line on
 npx hyperframes media-use resolve --type bgm --intent "upbeat tech launch" --project .
 # → resolved bgm_001 → .media/audio/bgm/bgm_001.mp3 (bgm, 25s)
 
-# Sound effect
-npx hyperframes media-use resolve --type sfx --intent "whoosh" --project .
-# → resolved sfx_001 → .media/audio/sfx/sfx_001.mp3 (sfx, 0.57s)
+# Sound effect (local resolver first — see "Sound effects: local resolver first")
+node "<SKILLS>/media-use/audio/scripts/lib/sfx.mjs" --project . --query "whoosh"
+# → {"sound":{"file":"assets/sfx/whooshes-whoosh.mp3","source":"local","duration_s":1.176,…},"anomalies":[]}
 
 # Image
 npx hyperframes media-use resolve --type image --intent "gradient tech background" --project .
