@@ -354,7 +354,7 @@ async function validatePack(packRoot) {
   const skillsRoot = path.join(packRoot, 'skills');
   const skillInfo = await lstat(skillsRoot).catch(() => null);
   if (!skillInfo || skillInfo.isSymbolicLink() || !skillInfo.isDirectory()) fail('pack/skills must be a regular directory.');
-  const ids = (await readdir(skillsRoot)).sort();
+  const ids = (await readdir(skillsRoot)).filter((id) => !IGNORED_NAMES.has(id)).sort();
   const skills = [];
   for (const id of ids) {
     validatePathName(id, 'skill ID');
